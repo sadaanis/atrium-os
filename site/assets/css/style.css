@@ -235,9 +235,10 @@ html[data-theme=light] .btn--primary,html[data-theme=light] .btn--mono{backgroun
 .btn--primary:hover,.btn--mono:hover{opacity:.9;border-color:transparent}
 .btn--ghost{background:rgba(12,15,22,.46);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-color:rgba(255,255,255,.22);color:#f5f7fb}
 html[data-theme=light] .btn--ghost{background:rgba(255,255,255,.64);border-color:rgba(10,15,30,.16);color:#0b0d12}
-.hero__spec{margin-top:12px;font:500 11.5px var(--mono);color:rgba(225,232,244,.62);letter-spacing:.01em}
-html[data-theme=light] .hero__spec{color:rgba(20,25,35,.62)}
-.hero__spec span{opacity:.45;margin:0 4px}
+.hero__spec{margin-top:14px;padding:4px 12px;border-radius:999px;font:500 11.5px var(--mono);color:rgba(240,244,252,.86);letter-spacing:.015em;
+  background:rgba(10,13,20,.42);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.12)}
+html[data-theme=light] .hero__spec{color:rgba(14,18,26,.88);background:rgba(255,255,255,.72);border-color:rgba(10,15,30,.12)}
+.hero__spec span{opacity:.5;margin:0 4px}
 
 /* Full-bleed interactive windows floating directly on the hero wallpaper */
 .hdesk__wins{position:relative;z-index:4;flex:1;width:100%;min-height:380px}
