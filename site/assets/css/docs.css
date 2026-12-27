@@ -196,9 +196,13 @@ html[data-theme=light] .codeblock{background:#111622;border-color:rgba(15,23,42,
   .docs-hub{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:640px){
-  .docs-top__in{padding:10px 14px;gap:8px}
-  .docs-search{max-width:none}
+  .docs-top__in{padding:10px 14px;gap:8px;flex-wrap:wrap}
+  .docs-search{order:3;flex:1 1 100%;max-width:none;margin-left:0}
+  .docs-top__acts{margin-left:auto}
+  .docs-top__acts a.docs-iconbtn{display:none}
   .docs-search kbd,.docs-brand__tag{display:none}
   .docs-grid2,.docs-hub{grid-template-columns:1fr}
   .docs-table td:first-child{white-space:normal}
 }
+.docs-main .foot__small{color:var(--muted)}
+.docs-main .foot__small a{color:var(--fg)}
