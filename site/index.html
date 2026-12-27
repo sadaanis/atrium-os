@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=17">
+<link rel="stylesheet" href="assets/css/style.css?v=18">
 </head>
 <body>
 
@@ -221,30 +221,44 @@
       </div>
     </div>
 
-    <!-- Windows living directly on the full-bleed desktop canvas -->
-    <div class="hdesk__wins">
-      <article class="hwin hwin--term" id="hwTerm">
+    <!-- Windows living directly on the full-bleed desktop canvas (draggable all the way up under the Dynamic Island!) -->
+    <div class="hdesk__wins" id="hWins">
+      <article class="hwin hwin--term" id="hwTerm" data-app="terminal">
         <header class="hwin__bar" data-drag="hwTerm">
-          <span class="hwin__dots"><i></i><i></i><i></i></span>
+          <span class="hwin__dots">
+            <button type="button" data-wact="close" aria-label="Close"></button>
+            <button type="button" data-wact="min" aria-label="Minimize"></button>
+            <button type="button" data-wact="max" aria-label="Maximize"></button>
+          </span>
           <span class="hwin__title">Terminal — atrium</span>
           <span class="hwin__badge">zsh</span>
         </header>
-        <div class="hwin__body hterm">
-          <p><span class="p">~</span><span class="c">atrium status</span></p>
-          <dl class="hterm__grid">
-            <dt>shell</dt><dd>Quickshell · Qt 6.12</dd>
-            <dt>compositor</dt><dd>Hyprland 0.57 (Lua)</dd>
-            <dt>audio</dt><dd>libjamesdsp headless</dd>
-            <dt>memory</dt><dd>1.42 GiB idle</dd>
-            <dt>snapshots</dt><dd>Btrfs + Limine ready</dd>
-          </dl>
-          <p><span class="p">~</span><span class="hcur"></span></p>
+        <div class="hwin__body hterm" id="htermBody">
+          <div class="hterm__out" id="htermOut">
+            <p><span class="p">~</span><span class="c">atrium status</span></p>
+            <dl class="hterm__grid">
+              <dt>shell</dt><dd>Quickshell · Qt 6.12</dd>
+              <dt>compositor</dt><dd>Hyprland 0.57 (Lua)</dd>
+              <dt>audio</dt><dd>libjamesdsp headless</dd>
+              <dt>memory</dt><dd>1.42 GiB idle</dd>
+              <dt>snapshots</dt><dd>Btrfs + Limine ready</dd>
+            </dl>
+            <p class="hterm__dim">Interactive shell ready. Type <code>help</code> for commands (admin commands require <code>sudo</code>).</p>
+          </div>
+          <form class="hterm__form" id="htermForm" autocomplete="off">
+            <span class="p" id="htermPrompt">~ $</span>
+            <input id="htermIn" type="text" spellcheck="false" autocomplete="off" aria-label="Terminal command input">
+          </form>
         </div>
       </article>
 
-      <article class="hwin hwin--note is-front" id="hwNote">
+      <article class="hwin hwin--note is-front" id="hwNote" data-app="assistant">
         <header class="hwin__bar" data-drag="hwNote">
-          <span class="hwin__dots"><i></i><i></i><i></i></span>
+          <span class="hwin__dots">
+            <button type="button" data-wact="close" aria-label="Close"></button>
+            <button type="button" data-wact="min" aria-label="Minimize"></button>
+            <button type="button" data-wact="max" aria-label="Maximize"></button>
+          </span>
           <span class="hwin__title">Atrium AI</span>
           <span class="hwin__badge">local</span>
         </header>
@@ -253,19 +267,149 @@
           <div class="hn-msg hn-msg--a">Done. Tiling layout active, night warmth set to 4200K.</div>
           <div class="hn-meta">
             <button type="button" class="hn-pill" data-hact="tile">Tile now</button>
-            <button type="button" class="hn-pill" data-hact="ai">Open live AI →</button>
+            <button type="button" class="hn-pill" data-hact="store">Open Store</button>
+            <button type="button" class="hn-pill" data-hact="ai">Live AI →</button>
           </div>
+        </div>
+      </article>
+
+      <!-- Store (3 fake installable apps that appear in the dock & open!) -->
+      <article class="hwin hwin--store" id="hwStore" data-app="store" hidden>
+        <header class="hwin__bar" data-drag="hwStore">
+          <span class="hwin__dots">
+            <button type="button" data-wact="close" aria-label="Close"></button>
+            <button type="button" data-wact="min" aria-label="Minimize"></button>
+            <button type="button" data-wact="max" aria-label="Maximize"></button>
+          </span>
+          <span class="hwin__title">Atrium Store</span>
+          <span class="hwin__badge">demo</span>
+        </header>
+        <div class="hwin__body hstore">
+          <p class="happ__lead">Install apps to add them right to your Dock.</p>
+          <div class="hstore__list" id="hstoreList"></div>
+        </div>
+      </article>
+
+      <!-- Photos (wallpaper preview + live switcher) -->
+      <article class="hwin hwin--photos" id="hwPhotos" data-app="photos" hidden>
+        <header class="hwin__bar" data-drag="hwPhotos">
+          <span class="hwin__dots">
+            <button type="button" data-wact="close" aria-label="Close"></button>
+            <button type="button" data-wact="min" aria-label="Minimize"></button>
+            <button type="button" data-wact="max" aria-label="Maximize"></button>
+          </span>
+          <span class="hwin__title">Photos</span>
+          <span class="hwin__badge">4 items</span>
+        </header>
+        <div class="hwin__body hphotos">
+          <div class="hphotos__grid">
+            <button type="button" class="hp-thumb" data-wall="assets/img/wall-dark.webp"><img src="assets/img/wall-dark.webp" alt="Atrium Night"><span>Atrium Night</span></button>
+            <button type="button" class="hp-thumb" data-wall="assets/img/wall-light.webp"><img src="assets/img/wall-light.webp" alt="Atrium Day"><span>Atrium Day</span></button>
+            <button type="button" class="hp-thumb" data-wall="assets/img/wall-refraction.webp"><img src="assets/img/wall-refraction.webp" alt="Refraction Dark"><span>Refraction Dark</span></button>
+            <button type="button" class="hp-thumb" data-wall="assets/img/wall-refraction-light.webp"><img src="assets/img/wall-refraction-light.webp" alt="Refraction Light"><span>Refraction Light</span></button>
+          </div>
+          <div class="hphotos__foot"><span>Click any photo to set the hero wallpaper.</span><button type="button" class="hn-pill" id="hWallReset">Reset</button></div>
+        </div>
+      </article>
+
+      <!-- Notes (editable localStorage scratchpad) -->
+      <article class="hwin hwin--notes" id="hwNotes" data-app="notes" hidden>
+        <header class="hwin__bar" data-drag="hwNotes">
+          <span class="hwin__dots">
+            <button type="button" data-wact="close" aria-label="Close"></button>
+            <button type="button" data-wact="min" aria-label="Minimize"></button>
+            <button type="button" data-wact="max" aria-label="Maximize"></button>
+          </span>
+          <span class="hwin__title">Notes &amp; Tasks</span>
+          <span class="hwin__badge">saved</span>
+        </header>
+        <div class="hwin__body hnotes">
+          <textarea id="hNotesArea" placeholder="Jot something down… saved locally in your browser." aria-label="Scratchpad notes"></textarea>
+        </div>
+      </article>
+
+      <!-- Settings (controls theme, material, layout, desktop reset) -->
+      <article class="hwin hwin--settings" id="hwSettings" data-app="settings" hidden>
+        <header class="hwin__bar" data-drag="hwSettings">
+          <span class="hwin__dots">
+            <button type="button" data-wact="close" aria-label="Close"></button>
+            <button type="button" data-wact="min" aria-label="Minimize"></button>
+            <button type="button" data-wact="max" aria-label="Maximize"></button>
+          </span>
+          <span class="hwin__title">Settings</span>
+          <span class="hwin__badge">v0.1</span>
+        </header>
+        <div class="hwin__body hset">
+          <div class="hset__row"><span>Appearance</span><div><button type="button" class="hn-pill" data-hset="dark">Dark</button><button type="button" class="hn-pill" data-hset="light">Light</button></div></div>
+          <div class="hset__row"><span>Surface</span><div><button type="button" class="hn-pill" data-hset="glass">Glass</button><button type="button" class="hn-pill" data-hset="liquid">Liquid</button></div></div>
+          <div class="hset__row"><span>Layout</span><div><button type="button" class="hn-pill" data-hset="float">Float</button><button type="button" class="hn-pill" data-hset="tile">Tile</button><button type="button" class="hn-pill" data-hset="dock">Dock</button></div></div>
+          <div class="hset__row"><span>Desktop</span><div><button type="button" class="hn-pill" data-hset="reset">Reset windows</button></div></div>
+        </div>
+      </article>
+
+      <!-- Dynamic container for the 3 fake installable apps once opened -->
+      <article class="hwin hwin--pixel" id="hwPixel" data-app="pixelcraft" hidden>
+        <header class="hwin__bar" data-drag="hwPixel">
+          <span class="hwin__dots"><button type="button" data-wact="close" aria-label="Close"></button><button type="button" data-wact="min" aria-label="Minimize"></button><button type="button" data-wact="max" aria-label="Maximize"></button></span>
+          <span class="hwin__title">PixelCraft</span>
+          <span class="hwin__badge">creative</span>
+        </header>
+        <div class="hwin__body hpixel">
+          <div class="hpixel__tools" id="hpixTools">
+            <button type="button" class="hpix-sw is-on" data-c="#38bdf8" style="--sw:#38bdf8" aria-label="Blue"></button>
+            <button type="button" class="hpix-sw" data-c="#c084fc" style="--sw:#c084fc" aria-label="Violet"></button>
+            <button type="button" class="hpix-sw" data-c="#30d158" style="--sw:#30d158" aria-label="Green"></button>
+            <button type="button" class="hpix-sw" data-c="#fb923c" style="--sw:#fb923c" aria-label="Orange"></button>
+            <button type="button" class="hpix-sw" data-c="#eef1f6" style="--sw:#eef1f6" aria-label="White"></button>
+            <button type="button" class="hn-pill" id="hpixClear">Clear</button>
+          </div>
+          <div class="hpixel__grid" id="hpixGrid"></div>
+        </div>
+      </article>
+
+      <article class="hwin hwin--pulse" id="hwPulse" data-app="pulsewave" hidden>
+        <header class="hwin__bar" data-drag="hwPulse">
+          <span class="hwin__dots"><button type="button" data-wact="close" aria-label="Close"></button><button type="button" data-wact="min" aria-label="Minimize"></button><button type="button" data-wact="max" aria-label="Maximize"></button></span>
+          <span class="hwin__title">PulseWave</span>
+          <span class="hwin__badge">synth</span>
+        </header>
+        <div class="hwin__body hpulse">
+          <p class="happ__lead">Tap pads to play gentle synth chords.</p>
+          <div class="hpulse__pads" id="hpulsePads">
+            <button type="button" data-freq="261.6">C4</button>
+            <button type="button" data-freq="293.7">D4</button>
+            <button type="button" data-freq="329.6">E4</button>
+            <button type="button" data-freq="392.0">G4</button>
+            <button type="button" data-freq="440.0">A4</button>
+            <button type="button" data-freq="523.3">C5</button>
+          </div>
+          <div class="hpulse__viz" id="hpulseViz"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </article>
+
+      <article class="hwin hwin--orbit" id="hwOrbit" data-app="orbitdb" hidden>
+        <header class="hwin__bar" data-drag="hwOrbit">
+          <span class="hwin__dots"><button type="button" data-wact="close" aria-label="Close"></button><button type="button" data-wact="min" aria-label="Minimize"></button><button type="button" data-wact="max" aria-label="Maximize"></button></span>
+          <span class="hwin__title">OrbitDB</span>
+          <span class="hwin__badge">sql</span>
+        </header>
+        <div class="hwin__body horbit">
+          <div class="horbit__bar"><code>SELECT * FROM packages LIMIT 4;</code><button type="button" class="hn-pill" id="horbitRun">Run</button></div>
+          <table class="horbit__tbl"><thead><tr><th>id</th><th>name</th><th>layer</th><th>status</th></tr></thead><tbody id="horbitRows"></tbody></table>
         </div>
       </article>
     </div>
 
-    <!-- macOS-style minimal dock (rises in Dock layout) -->
-    <div class="hdesk__dock" aria-hidden="true">
-      <img src="assets/img/icons/dark/atrium-assistant.svg" data-icon="assistant" alt="">
-      <img src="assets/img/icons/dark/atrium-store.svg" data-icon="store" alt="">
-      <img src="assets/img/icons/dark/atrium-photos.svg" data-icon="photos" alt="">
-      <img src="assets/img/icons/dark/atrium-notes.svg" data-icon="notes" alt="">
-      <img src="assets/img/icons/dark/atrium-settings.svg" data-icon="settings" alt="">
+    <!-- Interactive Dock (built-in apps + dynamically added installed Store apps!) -->
+    <div class="hdesk__dock" id="hDock" role="toolbar" aria-label="Atrium OS Dock">
+      <button type="button" class="hdock-item is-open" data-launch="terminal" title="Terminal" aria-label="Open Terminal"><span class="hdock-term">&gt;_</span></button>
+      <button type="button" class="hdock-item is-open" data-launch="assistant" title="Atrium AI" aria-label="Open Atrium AI"><img src="assets/img/icons/dark/atrium-assistant.svg" data-icon="assistant" alt=""></button>
+      <button type="button" class="hdock-item" data-launch="store" title="Store" aria-label="Open Store"><img src="assets/img/icons/dark/atrium-store.svg" data-icon="store" alt=""></button>
+      <button type="button" class="hdock-item" data-launch="photos" title="Photos" aria-label="Open Photos"><img src="assets/img/icons/dark/atrium-photos.svg" data-icon="photos" alt=""></button>
+      <button type="button" class="hdock-item" data-launch="notes" title="Notes &amp; Tasks" aria-label="Open Notes"><img src="assets/img/icons/dark/atrium-notes.svg" data-icon="notes" alt=""></button>
+      <button type="button" class="hdock-item" data-launch="settings" title="Settings" aria-label="Open Settings"><img src="assets/img/icons/dark/atrium-settings.svg" data-icon="settings" alt=""></button>
+      <span class="hdock-sep" id="hDockSep" hidden></span>
+      <div class="hdock-extra" id="hDockExtra"></div>
     </div>
 
     <!-- Quiet OS control strip anchored directly on the hero canvas -->
@@ -565,6 +709,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=16" defer></script>
+<script src="assets/js/main.js?v=18" defer></script>
 </body>
 </html>

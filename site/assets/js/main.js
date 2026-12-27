@@ -742,17 +742,152 @@ Style:
   // stagger children of revealed grids
   $$(".grid3,.grid4,.bento,.appgrid,.mats,.stack").forEach(g => [...g.children].forEach(k => { k.classList.add("reveal"); rio.observe(k); }));
 
-  /* ───────────── Unified full-bleed hero desktop (parallax wallpaper, draggable windows, layout/material controls, ⌘K) ───────────── */
-  const hDesk = $("#hDesk"), hWins = $(".hdesk__wins");
+  /* ───────────── Unified full-bleed hero desktop (drag anywhere to top, working dock apps, Store, sudo terminal) ───────────── */
+  const hDesk = $("#hDesk"), hWins = $("#hWins"), hDock = $("#hDock"), hDockExtra = $("#hDockExtra"), hDockSep = $("#hDockSep");
   const hMatBtn = $("#hMatBtn"), hThemeBtn = $("#hThemeBtn"), hPal = $("#hPal"), hCmdOpen = $("#hCmdOpen"), hPalClose = $("#hPalClose");
   const cmdInput = $("#cmdInput"), cmdList = $("#cmdList"), cmdStatus = $("#cmdStatus");
   let renderCmds = null;
 
+  const APP_WINDOWS = {
+    terminal: "#hwTerm",
+    assistant: "#hwNote",
+    store: "#hwStore",
+    photos: "#hwPhotos",
+    notes: "#hwNotes",
+    settings: "#hwSettings",
+    pixelcraft: "#hwPixel",
+    pulsewave: "#hwPulse",
+    orbitdb: "#hwOrbit"
+  };
+
+  const STORE_APPS = [
+    { id: "pixelcraft", name: "PixelCraft", desc: "Tiny 12×8 pixel canvas editor", glyph: "Px", bg: "linear-gradient(135deg,#0ea5e9,#6366f1)", size: "18 MB" },
+    { id: "pulsewave",  name: "PulseWave",  desc: "Minimal WebAudio synth chord pad", glyph: "Pw", bg: "linear-gradient(135deg,#ec4899,#8b5cf6)", size: "11 MB" },
+    { id: "orbitdb",    name: "OrbitDB",    desc: "Fast local SQL table inspector", glyph: "Db", bg: "linear-gradient(135deg,#10b981,#0284c7)", size: "24 MB" }
+  ];
+
+  let installedApps = [];
+  try { installedApps = JSON.parse(localStorage.getItem("atrium-installed-apps") || "[]").filter(id => STORE_APPS.some(a => a.id === id)); } catch {}
+  const saveInstalled = () => { try { localStorage.setItem("atrium-installed-apps", JSON.stringify(installedApps)); } catch {} };
+
+  const bringFront = (el) => {
+    if (!hDesk || !el) return;
+    $$(".hwin", hDesk).forEach(w => w.classList.toggle("is-front", w === el));
+  };
+  const syncDockDots = () => {
+    $$("[data-launch]").forEach(btn => {
+      const w = $(APP_WINDOWS[btn.dataset.launch]);
+      btn.classList.toggle("is-open", !!(w && !w.hidden));
+    });
+  };
+  const openApp = (appId) => {
+    const sel = APP_WINDOWS[appId];
+    const win = sel && $(sel);
+    if (!win) return false;
+    win.hidden = false;
+    bringFront(win);
+    syncDockDots();
+    if (appId === "terminal") setTimeout(() => $("#htermIn")?.focus({ preventScroll: true }), 40);
+    if (appId === "notes") setTimeout(() => $("#hNotesArea")?.focus({ preventScroll: true }), 40);
+    return true;
+  };
+  const closeApp = (win, keepDot = false) => {
+    if (!win) return;
+    win.classList.remove("is-max");
+    win.hidden = true;
+    const btn = $(`[data-launch="${win.dataset.app}"]`);
+    if (btn) btn.classList.toggle("is-open", keepDot);
+  };
+
+  function renderDockExtras() {
+    if (!hDockExtra || !hDockSep) return;
+    hDockExtra.innerHTML = "";
+    hDockSep.hidden = installedApps.length === 0;
+    installedApps.forEach(id => {
+      const app = STORE_APPS.find(a => a.id === id);
+      if (!app) return;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "hdock-item";
+      b.dataset.launch = app.id;
+      b.title = app.name;
+      b.setAttribute("aria-label", `Open ${app.name}`);
+      b.innerHTML = `<span class="hdock-glyph" style="background:${app.bg}">${app.glyph}</span>`;
+      b.addEventListener("click", () => {
+        if (hDesk?.dataset.layout !== "dock") setHLayout?.("dock");
+        openApp(app.id);
+      });
+      hDockExtra.appendChild(b);
+    });
+    syncDockDots();
+  }
+
+  function installFakeApp(id, onDone) {
+    if (installedApps.includes(id)) { onDone?.(true); return; }
+    installedApps.push(id);
+    saveInstalled();
+    renderDockExtras();
+    renderStore();
+    const app = STORE_APPS.find(a => a.id === id);
+    if (app) showToast({ name: "Atrium Store", icon: "store", blurb: `${app.name} installed — added to Dock.` });
+    onDone?.(true);
+  }
+  function uninstallFakeApp(id) {
+    installedApps = installedApps.filter(x => x !== id);
+    saveInstalled();
+    const w = $(APP_WINDOWS[id]);
+    if (w) closeApp(w, false);
+    renderDockExtras();
+    renderStore();
+  }
+
+  function renderStore() {
+    const list = $("#hstoreList");
+    if (!list) return;
+    list.innerHTML = "";
+    STORE_APPS.forEach(app => {
+      const inst = installedApps.includes(app.id);
+      const row = document.createElement("div");
+      row.className = "hs-app";
+      row.innerHTML = `
+        <span class="hs-app__ico" style="background:${app.bg}">${app.glyph}</span>
+        <div class="hs-app__meta"><b>${app.name}</b><span>${app.desc} · ${app.size}</span></div>
+        <div class="hs-app__acts"></div>`;
+      const acts = $(".hs-app__acts", row);
+      if (inst) {
+        const openB = document.createElement("button");
+        openB.type = "button"; openB.className = "hs-btn hs-btn--ghost"; openB.textContent = "Open";
+        openB.addEventListener("click", () => openApp(app.id));
+        const delB = document.createElement("button");
+        delB.type = "button"; delB.className = "hs-btn hs-btn--del"; delB.textContent = "×"; delB.title = `Remove ${app.name}`;
+        delB.addEventListener("click", () => uninstallFakeApp(app.id));
+        acts.append(openB, delB);
+      } else {
+        const getB = document.createElement("button");
+        getB.type = "button"; getB.className = "hs-btn"; getB.textContent = "Get";
+        getB.addEventListener("click", async () => {
+          getB.disabled = true;
+          getB.textContent = "Fetching…";
+          await wait(420);
+          getB.textContent = "Installing…";
+          await wait(520);
+          installFakeApp(app.id);
+          if (hDesk && hDesk.dataset.layout !== "dock") {
+            hDesk.dataset.layout = "dock";
+            $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "dock"));
+          }
+        });
+        acts.appendChild(getB);
+      }
+      list.appendChild(row);
+    });
+  }
+
+  let setHLayout = null;
   if (hDesk) {
     const syncHThemeBtn = () => { if (hThemeBtn) hThemeBtn.textContent = root.dataset.theme === "light" ? "Dark" : "Light"; };
     syncHThemeBtn();
 
-    // Subtle full-bleed wallpaper parallax + top-fade only once scrolled past hero top
     const topFade = $(".top-fade");
     const syncTopFade = () => topFade?.classList.toggle("is-on", scrollY > 60);
     syncTopFade();
@@ -760,23 +895,21 @@ Style:
     if (!reduceMotion) {
       let hTick = false;
       const updateWall = () => {
-        const y = Math.min(80, Math.max(0, scrollY * 0.14));
-        hDesk.style.setProperty("--wy", y.toFixed(1) + "px");
+        hDesk.style.setProperty("--wy", Math.min(80, Math.max(0, scrollY * 0.14)).toFixed(1) + "px");
         hTick = false;
       };
       addEventListener("scroll", () => { if (!hTick) { hTick = true; requestAnimationFrame(updateWall); } }, { passive: true });
     }
 
-    const resetDraggedInline = () => {
-      ["#hwTerm", "#hwNote"].forEach(sel => {
-        const el = $(sel);
-        if (!el) return;
-        el.style.left = ""; el.style.top = ""; el.style.right = ""; el.style.bottom = ""; el.style.width = ""; el.style.height = "";
+    const resetWindows = () => {
+      $$(".hwin", hDesk).forEach(el => {
+        el.classList.remove("is-max");
+        el.style.left = el.style.top = el.style.right = el.style.bottom = el.style.width = el.style.height = "";
       });
     };
 
-    const setHLayout = (layout) => {
-      resetDraggedInline();
+    setHLayout = (layout) => {
+      resetWindows();
       hDesk.dataset.layout = layout;
       $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === layout));
     };
@@ -788,34 +921,42 @@ Style:
       hMatBtn.classList.toggle("is-on", !liquid);
       hMatBtn.textContent = liquid ? "Liquid Glass" : "Frosted Glass";
     });
+    hThemeBtn?.addEventListener("click", () => { setTheme(root.dataset.theme === "light" ? "dark" : "light"); syncHThemeBtn(); });
 
-    hThemeBtn?.addEventListener("click", () => {
-      const next = root.dataset.theme === "light" ? "dark" : "light";
-      setTheme(next);
-      syncHThemeBtn();
+    // Dock launchers (built-in)
+    $$("[data-launch]", hDock).forEach(btn => btn.addEventListener("click", () => openApp(btn.dataset.launch)));
+
+    // Window focus & traffic-light controls
+    $$(".hwin", hDesk).forEach(win => {
+      win.addEventListener("pointerdown", () => bringFront(win));
+      $$("[data-wact]", win).forEach(btn => btn.addEventListener("click", e => {
+        e.stopPropagation();
+        const act = btn.dataset.wact;
+        if (act === "close") closeApp(win, false);
+        else if (act === "min") closeApp(win, true);
+        else if (act === "max") { bringFront(win); win.classList.toggle("is-max"); }
+      }));
     });
 
-    const bringFront = (el) => { $$(".hwin", hDesk).forEach(w => w.classList.toggle("is-front", w === el)); };
-    $$(".hwin", hDesk).forEach(win => win.addEventListener("pointerdown", () => bringFront(win)));
-
-    // Smooth dragging across the entire full-bleed desktop canvas
+    // Free dragging across the ENTIRE full-bleed hero desktop (all the way up right under the Dynamic Island!)
     $$("[data-drag]", hDesk).forEach(handle => {
       let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, target = null, deskRect = null, winRect = null;
       handle.addEventListener("pointerdown", e => {
+        if (e.target.closest("button")) return;
         if (window.innerWidth <= 860) return;
         if (e.button !== 0 && e.pointerType === "mouse") return;
         target = $("#" + handle.dataset.drag);
-        if (!target || !hWins) return;
+        if (!target) return;
+        target.classList.remove("is-max");
         if (hDesk.dataset.layout === "tile") {
           hDesk.dataset.layout = "float";
           $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "float"));
         }
         bringFront(target);
-        deskRect = hWins.getBoundingClientRect();
+        deskRect = hDesk.getBoundingClientRect();
         winRect = target.getBoundingClientRect();
         ox = winRect.left - deskRect.left;
         oy = winRect.top - deskRect.top;
-        // Convert bottom/right anchored styles to explicit left/top pixels while dragging
         target.style.left = ox + "px";
         target.style.top = oy + "px";
         target.style.right = "auto";
@@ -830,7 +971,8 @@ Style:
       handle.addEventListener("pointermove", e => {
         if (!dragging || !target) return;
         const nx = Math.max(8, Math.min(deskRect.width - winRect.width - 8, ox + (e.clientX - sx)));
-        const ny = Math.max(-220, Math.min(deskRect.height - winRect.height - 68, oy + (e.clientY - sy)));
+        // Clamp right below the fixed top Dynamic Island (y=14..58 -> 66px clearance)
+        const ny = Math.max(66, Math.min(deskRect.height - winRect.height - 70, oy + (e.clientY - sy)));
         target.style.left = nx + "px";
         target.style.top = ny + "px";
       });
@@ -839,15 +981,284 @@ Style:
       handle.addEventListener("pointercancel", stop);
     });
 
+    // Quick buttons inside Atrium AI hero window
     $$("[data-hact]").forEach(btn => btn.addEventListener("click", () => {
       if (btn.dataset.hact === "tile") setHLayout(hDesk.dataset.layout === "tile" ? "float" : "tile");
+      else if (btn.dataset.hact === "store") openApp("store");
       else if (btn.dataset.hact === "ai") {
         $("#ai")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
         setTimeout(() => $("#aiInput")?.focus({ preventScroll: true }), 420);
       }
     }));
 
+    // Photos wallpaper picker
+    const setHeroWall = (url) => {
+      $$(".hdesk__wall", hDesk).forEach(w => { w.style.backgroundImage = url ? `url(${url})` : ""; w.style.opacity = url ? "1" : ""; });
+    };
+    $$(".hp-thumb").forEach(btn => btn.addEventListener("click", () => setHeroWall(btn.dataset.wall)));
+    $("#hWallReset")?.addEventListener("click", () => setHeroWall(""));
+
+    // Notes scratchpad persistence
+    const notesArea = $("#hNotesArea");
+    if (notesArea) {
+      try { notesArea.value = localStorage.getItem("atrium-hero-notes") || "Welcome to Atrium OS v0.1\n\n- Drag any window all the way to the top\n- Open Store in Dock to install fake apps\n- Try `sudo pacman -Syu` in Terminal\n"; } catch {}
+      notesArea.addEventListener("input", () => { try { localStorage.setItem("atrium-hero-notes", notesArea.value); } catch {} });
+    }
+
+    // Settings window buttons
+    $$("[data-hset]").forEach(btn => btn.addEventListener("click", () => {
+      const a = btn.dataset.hset;
+      if (a === "dark" || a === "light") { setTheme(a); syncHThemeBtn(); }
+      else if (a === "glass" || a === "liquid") {
+        hDesk.dataset.mat = a;
+        if (hMatBtn) { hMatBtn.classList.toggle("is-on", a === "liquid"); hMatBtn.textContent = a === "liquid" ? "Frosted Glass" : "Liquid Glass"; }
+      } else if (a === "float" || a === "tile" || a === "dock") setHLayout(a);
+      else if (a === "reset") { setHeroWall(""); setHLayout("float"); }
+    }));
+
+    // Fake app 1: PixelCraft (12×8 interactive pixel canvas)
+    const pixGrid = $("#hpixGrid");
+    if (pixGrid) {
+      let pixColor = "#38bdf8";
+      $$(".hpix-sw").forEach(sw => sw.addEventListener("click", () => {
+        pixColor = sw.dataset.c;
+        $$(".hpix-sw").forEach(x => x.classList.toggle("is-on", x === sw));
+      }));
+      for (let i = 0; i < 84; i++) {
+        const c = document.createElement("button");
+        c.type = "button"; c.className = "hpix-cell"; c.setAttribute("aria-label", `Pixel ${i + 1}`);
+        c.addEventListener("click", () => { c.style.background = c.dataset.on ? "" : pixColor; c.dataset.on = c.dataset.on ? "" : "1"; });
+        pixGrid.appendChild(c);
+      }
+      $("#hpixClear")?.addEventListener("click", () => $$(".hpix-cell", pixGrid).forEach(c => { c.style.background = ""; c.dataset.on = ""; }));
+    }
+
+    // Fake app 2: PulseWave (gentle WebAudio synth)
+    let actx = null;
+    $$("#hpulsePads button").forEach(pad => pad.addEventListener("click", () => {
+      try {
+        actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = "sine"; o.frequency.value = parseFloat(pad.dataset.freq) || 440;
+        g.gain.setValueAtTime(0.08, actx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 0.45);
+        o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + 0.46);
+      } catch {}
+      pad.classList.add("hit"); setTimeout(() => pad.classList.remove("hit"), 180);
+      $$("#hpulseViz i").forEach(bar => { bar.style.height = (25 + Math.random() * 75).toFixed(0) + "%"; });
+      setTimeout(() => $$("#hpulseViz i").forEach(bar => { bar.style.height = "22%"; }), 380);
+    }));
+
+    // Fake app 3: OrbitDB (SQL table viewer)
+    const DB_ROWS = [
+      ["1", "quickshell-git", "shell", "installed"],
+      ["2", "hyprland", "compositor", "installed"],
+      ["3", "libjamesdsp", "audio", "running"],
+      ["4", "anid-sysd", "daemon", "running"],
+      ["5", "waydroid", "mam", "deferred"],
+      ["6", "wine-staging", "wam", "deferred"]
+    ];
+    const renderOrbit = (shuffle = false) => {
+      const tb = $("#horbitRows"); if (!tb) return;
+      const rows = shuffle ? DB_ROWS.slice().sort(() => Math.random() - 0.5).slice(0, 4) : DB_ROWS.slice(0, 4);
+      tb.innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join("");
+    };
+    renderOrbit(false);
+    $("#horbitRun")?.addEventListener("click", () => renderOrbit(true));
+
+    renderDockExtras();
+    renderStore();
     new MutationObserver(syncHThemeBtn).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+
+  /* ───────────── Interactive fake Linux Terminal (requires sudo, password: superpowers) ───────────── */
+  const tBody = $("#htermBody"), tOut = $("#htermOut"), tForm = $("#htermForm"), tPrompt = $("#htermPrompt"), tIn = $("#htermIn");
+  if (tBody && tOut && tForm && tIn && tPrompt) {
+    let cwd = "~", sudoUntil = 0, awaitingSudo = null, cmdHist = [], hIdx = 0;
+    const FS = {
+      "~": { dirs: ["Documents", "Pictures", "Downloads"], files: { "README.md": "Atrium OS v0.1\nArch / CachyOS · Hyprland · Quickshell · Dynamic Island", "notes.md": "- Try: sudo pacman -Syu\n- Try: open store\n- Try: neofetch" } },
+      "~/Documents": { dirs: [], files: { "roadmap.txt": "v0.1: Dynamic Island, Liquid Glass, local AI, LAM/WAM/MAM/DAM" } },
+      "~/Pictures": { dirs: [], files: { "2026-12-27-191000_atrium.png": "[binary PNG — 1920x1080]", "wall-dark.webp": "[wallpaper asset]" } },
+      "~/Downloads": { dirs: [], files: { "AtriumOS-v0.1-x86_64.iso": "4.46 GiB (verified via R2)" } },
+      "/etc": { dirs: [], files: { "os-release": "NAME=\"Atrium OS\"\nPRETTY_NAME=\"Atrium OS v0.1 (x86_64)\"\nID=atrium\nHOME_URL=\"https://atrium.sadaani.com\"" } }
+    };
+    const scrollTerm = () => { tBody.scrollTop = tBody.scrollHeight; };
+    const tPrint = (text, cls = "") => {
+      const p = document.createElement("p");
+      if (cls) p.className = cls;
+      p.textContent = text;
+      tOut.appendChild(p);
+      scrollTerm();
+    };
+    const tPromptText = () => awaitingSudo ? "[sudo] password for atrium:" : `${cwd} $`;
+    const syncPrompt = () => {
+      tPrompt.textContent = tPromptText();
+      tIn.type = awaitingSudo ? "password" : "text";
+    };
+    tBody.addEventListener("click", () => tIn.focus({ preventScroll: true }));
+
+    async function execCmd(rawInput, asRoot = false) {
+      const line = rawInput.trim();
+      if (!line) return;
+      const parts = line.split(/\s+/);
+      const cmd = parts[0], args = parts.slice(1), rest = args.join(" ");
+
+      const NEEDS_SUDO = new Set(["pacman", "systemctl", "snapper", "btrfs", "dmesg", "reboot", "poweroff", "shutdown", "mount", "mkfs", "apt", "dnf"]);
+      if (!asRoot && (NEEDS_SUDO.has(cmd) || (cmd === "cat" && rest.includes("shadow")) || (cmd === "rm" && rest.includes("-rf /")))) {
+        tPrint(`atrium: ${cmd}: Permission denied — try: sudo ${line}`, "hterm__err");
+        return;
+      }
+
+      switch (cmd) {
+        case "help":
+          tPrint("Commands: ls, cd, pwd, cat, echo, uname -a, whoami, hostname, date, uptime, free -h, df -h, ps, neofetch, atrium status, history, open <app>, theme <dark|light>, float, tile, dock, clear, exit");
+          tPrint("Admin (sudo): sudo pacman -Syu, sudo pacman -S <pixelcraft|pulsewave|orbitdb>, sudo systemctl status, sudo snapper list, sudo dmesg, sudo ip a, sudo cat /etc/shadow, sudo whoami");
+          tPrint("Hint: sudo password is `superpowers`.", "hterm__dim");
+          break;
+        case "clear": tOut.innerHTML = ""; break;
+        case "whoami": tPrint(asRoot ? "root" : "atrium"); break;
+        case "hostname": tPrint("atrium-v01"); break;
+        case "pwd": tPrint(cwd === "~" ? "/home/atrium" : cwd.replace(/^~/, "/home/atrium")); break;
+        case "date": tPrint(new Date().toString()); break;
+        case "uptime": tPrint("19:21:08 up 2 days,  4:17,  1 user,  load average: 0.14, 0.18, 0.11"); break;
+        case "uname": tPrint(args.includes("-a") ? "Linux atrium-v01 6.18.64-1-lts #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux" : "Linux"); break;
+        case "echo": tPrint(rest); break;
+        case "history": tPrint(cmdHist.map((c, i) => `  ${i + 1}  ${c}`).join("\n")); break;
+        case "free": tPrint("              total   used   free  available\nMem:          15.4Gi 1.42Gi 11.8Gi     13.2Gi\nSwap:          4.0Gi    0B   4.0Gi"); break;
+        case "df": tPrint("Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p2  240G   14G  224G   6% /"); break;
+        case "ps": tPrint("  PID TTY          TIME CMD\n  412 ?        00:00:09 Hyprland\n  488 ?        00:00:14 quickshell\n  502 ?        00:00:02 anid-sysd\n  530 ?        00:00:01 atrium-jdspd"); break;
+        case "ls": {
+          const dir = FS[cwd] || FS["~"];
+          const showAll = args.some(a => a.includes("a"));
+          const items = [...(showAll ? [".", ".."] : []), ...dir.dirs.map(d => d + "/"), ...Object.keys(dir.files)];
+          tPrint(items.join("  "));
+          break;
+        }
+        case "cd": {
+          if (!rest || rest === "~") cwd = "~";
+          else if (rest === "..") cwd = cwd.includes("/") ? cwd.slice(0, cwd.lastIndexOf("/")) || "~" : "~";
+          else if (rest === "/etc") cwd = "/etc";
+          else {
+            const target = cwd === "~" ? `~/${rest.replace(/\/$/, "")}` : `${cwd}/${rest.replace(/\/$/, "")}`;
+            if (FS[target]) cwd = target;
+            else tPrint(`cd: no such file or directory: ${rest}`, "hterm__err");
+          }
+          break;
+        }
+        case "cat": {
+          if (!rest) { tPrint("cat: missing file operand", "hterm__err"); break; }
+          if (rest === "/etc/shadow" && asRoot) { tPrint("root:$y$j9T$atrium...redacted...:20450:0:99999:7:::\natrium:$y$j9T$superpowers...:20450:0:99999:7:::"); break; }
+          if (rest === "/etc/os-release") { tPrint(FS["/etc"].files["os-release"]); break; }
+          const dir = FS[cwd] || FS["~"];
+          if (dir.files[rest]) tPrint(dir.files[rest]);
+          else tPrint(`cat: ${rest}: No such file or directory`, "hterm__err");
+          break;
+        }
+        case "neofetch":
+        case "fastfetch":
+          tPrint("   /\\     atrium@atrium-v01\n  /  \\    -----------------\n / /\\ \\   OS: Atrium OS v0.1 x86_64\n/______\\  Kernel: 6.18.64-1-lts\n          Shell: Quickshell (Qt 6.12)\n          WM: Hyprland 0.57 (Lua)\n          Memory: 1.42 GiB / 15.4 GiB");
+          break;
+        case "atrium":
+          tPrint(rest === "status" || !rest ? "shell: Quickshell · Qt 6.12\ncompositor: Hyprland 0.57 (Lua)\naudio: libjamesdsp headless\nmemory: 1.42 GiB idle\nsnapshots: Btrfs + Limine ready" : `atrium: unknown subcommand '${rest}'`);
+          break;
+        case "open":
+          if (!rest) { tPrint("usage: open <store|photos|notes|settings|ai|pixelcraft|pulsewave|orbitdb>", "hterm__dim"); break; }
+          const key = rest.toLowerCase() === "ai" ? "assistant" : rest.toLowerCase();
+          if (APP_WINDOWS[key]) {
+            if (STORE_APPS.some(a => a.id === key) && !installedApps.includes(key)) tPrint(`${key} is not installed. Run: sudo pacman -S ${key}`, "hterm__err");
+            else { openApp(key); tPrint(`Launched ${key}.`, "hterm__ok"); }
+          } else tPrint(`open: unknown app '${rest}'`, "hterm__err");
+          break;
+        case "theme":
+          if (rest === "dark" || rest === "light") { setTheme(rest); tPrint(`Theme set to ${rest}.`, "hterm__ok"); }
+          else tPrint("usage: theme <dark|light>", "hterm__dim");
+          break;
+        case "tile": case "float": case "dock": setHLayout?.(cmd); tPrint(`Layout -> ${cmd}`, "hterm__ok"); break;
+        case "exit": closeApp($("#hwTerm"), false); break;
+        case "apt": tPrint("Atrium OS is Arch-based. Try: sudo pacman -Syu", "hterm__dim"); break;
+        case "pacman": {
+          if (args[0] === "-Syu" || args[0] === "-Sy") {
+            tPrint(":: Synchronizing package databases...\n core is up to date\n extra is up to date\n atrium-os   142.4 KiB  1.8 MiB/s 00:00\n:: Starting full system upgrade...\n there is nothing to do", "hterm__ok");
+          } else if (args[0] === "-S" && args[1]) {
+            const pkg = args[1].toLowerCase();
+            if (STORE_APPS.some(a => a.id === pkg)) {
+              tPrint(`resolving dependencies...\n:: Downloading ${pkg}-0.1.0-1-x86_64.pkg.tar.zst...`);
+              await wait(400);
+              installFakeApp(pkg);
+              if (hDesk && hDesk.dataset.layout !== "dock") { hDesk.dataset.layout = "dock"; $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "dock")); }
+              tPrint(`installing ${pkg}... done (added to Dock).`, "hterm__ok");
+            } else {
+              tPrint(`resolving dependencies...\n:: Installing ${pkg} (simulated)...\n done.`, "hterm__ok");
+            }
+          } else tPrint("usage: sudo pacman -Syu | -S <pkg>", "hterm__dim");
+          break;
+        }
+        case "systemctl":
+          tPrint("● quickshell.service - Atrium OS Shell (active: running)\n● atrium-jdspd.service - Headless Audio DSP (active: running)\n● anidos-deferred-apps.service - Deferred Downloader (enabled)");
+          break;
+        case "snapper":
+          tPrint("  # | Type   | Date                | Description\n----+--------+---------------------+--------------------\n  0 | single | 2026-12-27 12:00:00 | current\n 14 | pre    | 2026-12-27 18:10:02 | Atrium OS v0.1 base");
+          break;
+        case "dmesg": tPrint("[    0.000000] Linux version 6.18.64-1-lts (atrium@builder)\n[    1.842110] hyprland: Wayland compositor initialized\n[    2.104920] atrium-jdspd: DSP engine attached (17 MB RSS)"); break;
+        case "ip": tPrint("2: wlan0: <BROADCAST,MULTICAST,UP>\n    inet 192.168.1.42/24 brd 192.168.1.255 scope global wlan0"); break;
+        case "rm":
+          if (rest.includes("-rf /")) tPrint("Nice try. Atrium OS superpowers declined to erase the universe.", "hterm__ok");
+          else tPrint("rm: simulated sandbox — nothing deleted.", "hterm__dim");
+          break;
+        case "reboot": case "poweroff": case "shutdown":
+          tPrint("Simulating quick shell reload…", "hterm__ok");
+          await wait(600);
+          setHLayout?.("float");
+          tPrint("Welcome back to Atrium OS v0.1.", "hterm__ok");
+          break;
+        default:
+          tPrint(`zsh: command not found: ${cmd} (type 'help')`, "hterm__err");
+      }
+    }
+
+    tForm.addEventListener("submit", async e => {
+      e.preventDefault();
+      const val = tIn.value;
+      tIn.value = "";
+      if (awaitingSudo) {
+        tPrint(`[sudo] password for atrium: ********`);
+        if (val === "superpowers") {
+          sudoUntil = Date.now() + 120000;
+          const cmd = awaitingSudo; awaitingSudo = null; syncPrompt();
+          await execCmd(cmd, true);
+        } else {
+          tPrint("Sorry, try again.", "hterm__err");
+          awaitingSudo = null; syncPrompt();
+        }
+        return;
+      }
+      const line = val.trim();
+      if (!line) return;
+      cmdHist.push(line); hIdx = cmdHist.length;
+      tPrint(`${cwd} $ ${line}`, "c");
+      if (line.startsWith("sudo ")) {
+        const sub = line.slice(5).trim();
+        if (Date.now() < sudoUntil) await execCmd(sub, true);
+        else { awaitingSudo = sub; syncPrompt(); }
+      } else if (line === "sudo") {
+        tPrint("usage: sudo <command>", "hterm__dim");
+      } else {
+        await execCmd(line, false);
+      }
+    });
+
+    tIn.addEventListener("keydown", e => {
+      if (awaitingSudo) return;
+      if (e.key === "ArrowUp" && cmdHist.length) { e.preventDefault(); hIdx = Math.max(0, hIdx - 1); tIn.value = cmdHist[hIdx] || ""; }
+      else if (e.key === "ArrowDown" && cmdHist.length) { e.preventDefault(); hIdx = Math.min(cmdHist.length, hIdx + 1); tIn.value = cmdHist[hIdx] || ""; }
+      else if (e.key === "Tab") {
+        e.preventDefault();
+        const cmds = ["help", "clear", "ls", "cd", "pwd", "cat", "neofetch", "atrium status", "open store", "open photos", "open notes", "open settings", "sudo pacman -Syu", "sudo pacman -S pixelcraft", "sudo pacman -S pulsewave", "sudo pacman -S orbitdb", "sudo snapper list", "theme light", "theme dark", "tile", "dock", "float"];
+        const hit = cmds.find(c => c.startsWith(tIn.value));
+        if (hit) tIn.value = hit;
+      }
+    });
+    syncPrompt();
   }
 
   const openHPal = () => {
@@ -867,18 +1278,18 @@ Style:
     const ACTIONS = [
       { label: () => root.dataset.theme === "light" ? "Switch to Dark mode" : "Switch to Light mode", hint: "Appearance", icon: "i-sun", keys: "theme dark light appearance mode",
         run: () => { const next = root.dataset.theme === "light" ? "dark" : "light"; setTheme(next); closeHPal(); showToast({ name: "Appearance", icon: "settings", blurb: `Switched to ${next} mode.` }); } },
-      { label: "Tile hero windows (Hyprland split)", hint: "Hero", icon: "i-terminal", keys: "tile split hyprland layout snap",
-        run: () => { if (hDesk) { ["#hwTerm", "#hwNote"].forEach(s => { const el = $(s); if (el) { el.style.left = el.style.top = el.style.right = el.style.bottom = el.style.width = el.style.height = ""; } }); hDesk.dataset.layout = "tile"; } $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "tile")); closeHPal(); } },
-      { label: "Switch desktop to macOS", hint: "Preset", icon: "i-layers", keys: "macos dock notch preset desktop",
-        run: () => { closeHPal(); setSeg("preset", "macos", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
-      { label: "Switch desktop to Windows", hint: "Preset", icon: "i-layers", keys: "windows taskbar preset desktop",
-        run: () => { closeHPal(); setSeg("preset", "windows", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
+      { label: "Open Atrium Store (install apps)", hint: "App", icon: "i-layers", keys: "store install pixelcraft pulsewave orbitdb apps",
+        run: () => { closeHPal(); openApp("store"); } },
+      { label: "Open interactive Terminal", hint: "sudo", icon: "i-terminal", keys: "terminal shell sudo command superpowers",
+        run: () => { closeHPal(); openApp("terminal"); } },
+      { label: "Tile hero windows (Hyprland split)", hint: "Layout", icon: "i-terminal", keys: "tile split hyprland layout snap",
+        run: () => { closeHPal(); setHLayout?.("tile"); } },
+      { label: "Show interactive Dock", hint: "Layout", icon: "i-layers", keys: "dock macos apps",
+        run: () => { closeHPal(); setHLayout?.("dock"); } },
       { label: "Enable Liquid Glass surface", hint: "Material", icon: "i-image", keys: "liquid glass material blur refraction",
         run: () => { if (hDesk) hDesk.dataset.mat = "liquid"; if (hMatBtn) { hMatBtn.classList.add("is-on"); hMatBtn.textContent = "Frosted Glass"; } setSeg("material", "liquid", true); closeHPal(); } },
       { label: "Ask Atrium AI", hint: "Live chat", icon: "i-bolt", keys: "ai assistant chat ask",
         run: () => { closeHPal(); $("#ai")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setTimeout(() => $("#aiInput")?.focus({ preventScroll: true }), 420); } },
-      { label: "Open top Dynamic Island launcher", hint: "Menu", icon: "i-search", keys: "island launcher menu super control",
-        run: () => { closeHPal(); openPanel("launcher"); } },
       { label: () => isMuted ? "Unmute Dynamic Island audio" : "Mute Dynamic Island audio", hint: "Media", icon: "i-vol", keys: "music audio mute unmute sound playlist",
         run: () => { setMuted(!isMuted); setStatus(isMuted ? "Audio muted" : "Audio unmuted"); } },
       { label: "Download Atrium OS v0.1 ISO", hint: "4.46 GiB", icon: "i-arrow", keys: "download iso v0.1 install image r2",
