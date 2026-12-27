@@ -56,9 +56,11 @@
     <div class="isl-dots" id="islDots" role="tablist" aria-label="Sections"></div>
     <button class="isl-time" id="islTime" type="button" aria-label="Open Atrium menu">--:--</button>
     <div class="isl-right">
+      <div class="isl-np" id="islNp" title="Hover Island to pause · All Caps — MF DOOM" aria-label="All Caps by MF DOOM">
+        <span class="isl-np__eq" id="islEq" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
       <svg class="isl-ring" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="11" class="isl-ring__bg"/><circle cx="14" cy="14" r="11" class="isl-ring__fg" id="islRing"/></svg>
       <svg class="isl-glyph" aria-hidden="true"><use href="#i-wifi"/></svg>
-      <svg class="isl-glyph" aria-hidden="true"><use href="#i-bolt"/></svg>
     </div>
   </div>
 
@@ -95,16 +97,31 @@
 
     <div class="pane" data-pane="music">
       <div class="np">
-        <div class="np-art" aria-hidden="true"></div>
-        <div class="np-meta"><b>Atrium Ambient</b><span>Glass Hours · Side A</span>
+        <div class="np-art np-art--doom" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="56" height="56">
+            <circle cx="32" cy="32" r="28" fill="#181b20" stroke="#30d158" stroke-opacity=".45" stroke-width="1.5"/>
+            <path d="M18 22 L32 16 L46 22 L44 39 L37 46 L35 38 L29 38 L27 46 L20 39 Z" fill="#cfd6e0" stroke="#0d1015" stroke-width="1.5" stroke-linejoin="round"/>
+            <path d="M22 27 L29 29 L23 32 Z M42 27 L35 29 L41 32 Z" fill="#0d1015"/>
+            <circle cx="32" cy="21" r="2.2" fill="#e13c4f"/>
+          </svg>
+        </div>
+        <div class="np-meta">
+          <b>ALL CAPS</b>
+          <span>MF DOOM · Madvillain · <em>Madvillainy</em></span>
           <div class="np-bar"><i id="npFill"></i></div>
+          <div class="np-times"><span id="npCur">0:42</span><span id="npStatus">Playing · hover Island to pause</span><span>2:11</span></div>
           <div class="np-ctl">
-            <button aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
+            <button id="npRestart" aria-label="Restart track" title="Restart"><svg><use href="#i-prev"/></svg></button>
             <button class="np-play" id="npPlay" aria-label="Play or pause"><svg><use href="#i-pause"/></svg></button>
-            <button aria-label="Next"><svg><use href="#i-next"/></svg></button>
+            <button id="npSynth" class="np-synth" title="Toggle original lo-fi boom-bap synth beat">Audio: Off</button>
           </div>
         </div>
         <div class="np-eq" id="npEq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="np-links">
+        <span>Preview visualizer (no copyrighted audio hosted). Listen to the full track:</span>
+        <a href="https://open.spotify.com/search/MF%20DOOM%20All%20Caps" target="_blank" rel="noopener">Spotify ↗</a>
+        <a href="https://www.youtube.com/results?search_query=Madvillain+All+Caps" target="_blank" rel="noopener">YouTube ↗</a>
       </div>
     </div>
 

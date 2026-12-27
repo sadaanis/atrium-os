@@ -1,40 +1,130 @@
-# Atrium OS
+<div align="center">
 
-**A desktop that feels alive.**
+<a href="https://atrium.sadaani.com">
+  <img src=".github/assets/banner.svg" alt="Atrium OS — A desktop that feels alive." width="100%" />
+</a>
 
-Atrium OS is an Arch / CachyOS-based Linux desktop built around a **Dynamic Island**, live **liquid-glass** materials, a **local-first AI assistant**, and unified app compatibility for **Linux, Windows, Android, and macOS** binaries — all driven by Hyprland (Lua config), Quickshell (Qt 6 / QML), and compact native Rust/C daemons.
+<br /><br />
 
-- **Website:** [https://atrium.sadaani.com](https://atrium.sadaani.com)
-- **GitHub Pages mirror:** [https://sadaanis.github.io/atrium-os](https://sadaanis.github.io/atrium-os/)
+<a href="https://atrium.sadaani.com"><img src="https://img.shields.io/badge/Website-atrium.sadaani.com-0a84ff?style=for-the-badge&labelColor=0b0d12" alt="Website" /></a>
+<a href="https://sadaanis.github.io/atrium-os/"><img src="https://img.shields.io/badge/Pages-Mirror-818cf8?style=for-the-badge&labelColor=0b0d12" alt="GitHub Pages" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-30d158?style=for-the-badge&labelColor=0b0d12" alt="GPL-3.0" /></a>
+<img src="https://img.shields.io/badge/Base-Arch%20%2F%20CachyOS-38bdf8?style=for-the-badge&labelColor=0b0d12" alt="Arch / CachyOS" />
+<img src="https://img.shields.io/badge/Shell-Quickshell%20%C2%B7%20Qt%206-c084fc?style=for-the-badge&labelColor=0b0d12" alt="Quickshell" />
 
-## Highlights
+<br />
 
-- **Dynamic Island Navigation & Shell** — Workspaces, clock, music, timers, notifications, launcher, and Atrium AI live inside one springy glass capsule.
-- **Four Desktop Presets** — Switch live between **Atrium Signature**, **macOS**, **Windows**, and **Hyprland Classic**.
-- **Four Materials** — **Solid**, **Glass**, **Liquid** (optical specular refraction), and dock-only **Transparent** (floating icons only).
-- **Local-First Atrium AI** — Built-in assistant with real tool calls (apps, Notes & Tasks reminders, Camera, Store, Settings), voice I/O (Moonshine streaming ASR, Kokoro / ZONOS3 voices), and small local GGUF models (`Ternary Bonsai 2 4B`, `Nanbeige4.3 3B`) or optional cloud providers.
-- **Universal App Managers** — `LAM` (Pacman, AUR, Flatpak, AppImage), `WAM` (Wine Staging, Proton-CachyOS, experimental Tiny11 GPU VM), `MAM` (Waydroid + Google Play), and `DAM` (Darling).
-- **Twelve First-Party Apps** — Atrium AI, Store, App Manager, Photos (with GIF playback & editing), Camera, Notes & Tasks, Calendar, Clock, Calculator, Weather, Task Manager, and Settings.
-- **Customizable Everything** — Live wallpapers (images, videos, HTML, and Wallpaper Engine-format `.zip` packs), separate dark & light backgroundless icon sets, an icon pack browser/importer, and headless `libjamesdsp` audio DSP.
-- **Native Qt/QML ISO Installer** — Carbon-obsidian installer with Btrfs subvolumes, Limine bootable snapshots, optional LUKS2 encryption, dual-boot resizing, and 8 curated app categories.
+<p>
+  <strong>Atrium OS</strong> wraps Arch / CachyOS &amp; Hyprland in a springy <strong>Dynamic Island</strong>,
+  live <strong>liquid-glass</strong> materials, a <strong>local-first AI assistant</strong>, and one place to run
+  Linux, Windows, Android, and macOS binaries.
+</p>
 
-## ISO Status (Early Preview)
+<a href="https://atrium.sadaani.com"><strong>Explore the interactive site →</strong></a>
+&nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#desktop-presets">Desktop Presets</a>
+&nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#twelve-first-party-apps">Built-In Apps</a>
+&nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#iso-status">ISO Status</a>
 
-Atrium OS v1.0 (`AnidOS-v1.0-x86_64.iso`, ~6.1 GB) targets generic `x86_64-v1` with `linux-lts`, Btrfs, and Limine.
+</div>
 
-> **Note:** Because GitHub Releases caps single release assets at **2 GB**, the 6.1 GB bootable ISO is distributed outside GitHub Releases. Watch this repository and [atrium.sadaani.com](https://atrium.sadaani.com) for upcoming mirror links and SHA-256 checksums.
+---
 
-## Tech Stack
+## Core Experience
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>Dynamic Island</h3>
+      <p>Workspaces, clock, media, timers, notifications, launcher, and Atrium AI share one morphing glass capsule — no clutter, no separate panels to hunt for.</p>
+    </td>
+    <td width="33%" valign="top">
+      <h3>Materials &amp; Light</h3>
+      <p>Switch every surface live between <strong>Solid</strong>, <strong>Glass</strong>, optical <strong>Liquid</strong> refraction, and dock-only <strong>Transparent</strong> (floating icons only). Real dark &amp; light modes.</p>
+    </td>
+    <td width="33%" valign="top">
+      <h3>Local-First AI</h3>
+      <p>Real tool calls for apps, Notes &amp; Tasks reminders, Camera, Store, and Settings. Runs <code>Ternary Bonsai 2 4B</code> or <code>Nanbeige4.3 3B</code> locally, with Moonshine ASR &amp; Kokoro/ZONOS3 voices.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Desktop Presets
+
+One click in Settings — or on the [interactive preview site](https://atrium.sadaani.com/#desktop) — switches bar, dock, titlebars, tiling, and physics:
+
+| Preset | Top / Bottom | Windows | Vibe |
+| :--- | :--- | :--- | :--- |
+| **Atrium Signature** | Unified Dynamic Island · no bottom dock | Adaptive tiling &amp; floating | Dark frosted glass, signature layout |
+| **macOS** | Top notch bar · magnifying glass dock | Floating, left traffic lights | Balanced, tactile, spacious |
+| **Windows** | Full-width bottom taskbar · Start grid | Floating with snap layouts | Familiar layout, Atrium polish |
+| **Hyprland Classic** | Minimal top Waybar · keyboard launcher | Sharp tiling, crisp borders | Fast, distraction-free workflow |
+
+---
+
+## Universal App Managers
+
+| Engine | Platform | Stack | Status |
+| :---: | :--- | :--- | :---: |
+| **`LAM`** | Linux | Pacman, AUR, Flatpak &amp; auto-integrated AppImages | `Stable` |
+| **`WAM`** | Windows | Wine Staging, Proton-CachyOS &amp; headless Tiny11 GPU VM | `VM · Experimental` |
+| **`MAM`** | Android | Waydroid + Google Play integration as native desktop windows | `Beta` |
+| **`DAM`** | macOS | Darling-based runtime for CLI &amp; select macOS binaries | `Experimental` |
+
+---
+
+## Twelve First-Party Apps
+
+Every first-party app is native Qt Quick / QML, shares the active material, ships matching dark &amp; light backgroundless vector icons, and can be hidden or removed anytime.
+
+<div align="center">
+
+| | | | | | |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-assistant.svg"><img src="site/assets/img/icons/dark/atrium-assistant.svg" width="44" alt="Atrium AI"></picture><br>**Atrium AI** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-store.svg"><img src="site/assets/img/icons/dark/atrium-store.svg" width="44" alt="Store"></picture><br>**Store** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-appmanager.svg"><img src="site/assets/img/icons/dark/atrium-appmanager.svg" width="44" alt="App Manager"></picture><br>**App Manager** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-photos.svg"><img src="site/assets/img/icons/dark/atrium-photos.svg" width="44" alt="Photos"></picture><br>**Photos** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-camera.svg"><img src="site/assets/img/icons/dark/atrium-camera.svg" width="44" alt="Camera"></picture><br>**Camera** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-notes.svg"><img src="site/assets/img/icons/dark/atrium-notes.svg" width="44" alt="Notes"></picture><br>**Notes &amp; Tasks** |
+| <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-calendar.svg"><img src="site/assets/img/icons/dark/atrium-calendar.svg" width="44" alt="Calendar"></picture><br>**Calendar** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-clock.svg"><img src="site/assets/img/icons/dark/atrium-clock.svg" width="44" alt="Clock"></picture><br>**Clock** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-calculator.svg"><img src="site/assets/img/icons/dark/atrium-calculator.svg" width="44" alt="Calculator"></picture><br>**Calculator** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-weather.svg"><img src="site/assets/img/icons/dark/atrium-weather.svg" width="44" alt="Weather"></picture><br>**Weather** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-taskmanager.svg"><img src="site/assets/img/icons/dark/atrium-taskmanager.svg" width="44" alt="Task Manager"></picture><br>**Task Manager** | <picture><source media="(prefers-color-scheme: light)" srcset="site/assets/img/icons/light/atrium-settings.svg"><img src="site/assets/img/icons/dark/atrium-settings.svg" width="44" alt="Settings"></picture><br>**Settings** |
+
+</div>
+
+---
+
+## Personalization &amp; Extras
+
+- **Live Wallpapers** — Static images, looping videos, interactive HTML pages, and Wallpaper Engine-format `.zip` archives with click-through desktop interaction.
+- **Icon Pack Browser** — Switch installed icon themes live or import `.tar.gz`, `.tar.xz`, and `.zip` packs right from Settings.
+- **Studio Audio DSP** — Headless `libjamesdsp` (`atrium-jdspd`) runs system-wide EQ &amp; effects with a ~17 MB footprint, controlled inside Settings.
+- **Native Qt/QML Installer** — Carbon-obsidian installer supporting dual-boot resizing, LUKS2 encryption, Btrfs subvolumes, Limine bootable snapshots, and 8 curated app categories (30+ apps).
+
+---
+
+## Under the Hood
 
 | Layer | Technology |
-| --- | --- |
-| Shell & Apps | [Quickshell](https://quickshell.org) · Qt 6 · QML |
-| Compositor | [Hyprland](https://hypr.land) (Lua configuration) |
-| Native Daemons | Rust (`anid-sysd`) · C (`atrium-jdspd` / `libjamesdsp`) |
-| Base System | [CachyOS](https://cachyos.org) / Arch Linux · Btrfs · Limine |
-| App Compatibility | Wine Staging · Proton-CachyOS · Waydroid · Darling · QEMU/KVM |
-| Installer | Native fullscreen Qt 6 / QML |
+| :--- | :--- |
+| **Shell &amp; Apps** | [Quickshell](https://quickshell.org) · Qt 6 · QML |
+| **Compositor** | [Hyprland](https://hypr.land) (Lua configuration) |
+| **Native Daemons** | Rust (`anid-sysd`) · C (`atrium-jdspd` / `libjamesdsp`) |
+| **Base System** | [CachyOS](https://cachyos.org) / Arch Linux · `linux-lts` · Btrfs · Limine |
+| **Compatibility** | Wine Staging · Proton-CachyOS · Waydroid · Darling · QEMU/KVM |
+| **Installer** | Fullscreen native Qt 6 / QML |
 
-## License & Credits
+---
 
-Built on [Impasto](https://github.com/andreumassanet/impasto) (GPL-3.0). See [LICENSE](LICENSE) for details. Not affiliated with Apple, Microsoft, or Google.
+## ISO Status
+
+> **Early Preview** — `AnidOS-v1.0-x86_64.iso` (~6.1 GB, generic `x86_64-v1` + `linux-lts`, Btrfs + Limine).
+>
+> Because GitHub Releases caps single release assets at **2 GB**, the full ISO image is hosted outside GitHub Releases. Watch this repository and **[atrium.sadaani.com](https://atrium.sadaani.com)** for mirror links and SHA-256 checksums.
+
+---
+
+<div align="center">
+
+<sub>Built on <a href="https://github.com/andreumassanet/impasto">Impasto</a> (GPL-3.0) · <a href="https://hypr.land">Hyprland</a> · <a href="https://quickshell.org">Quickshell</a> · <a href="https://cachyos.org">CachyOS</a> / Arch Linux</sub><br />
+<sub>Not affiliated with Apple, Microsoft, or Google · © 2026 Atrium OS</sub>
+
+</div>

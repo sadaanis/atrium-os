@@ -160,11 +160,90 @@
   $$("[data-toggle]").forEach(b => b.addEventListener("click", () => b.classList.toggle("is-on")));
   $("#themeTile").addEventListener("click", () => setTheme(root.dataset.theme === "light" ? "dark" : "light"));
   $$(".ctl-slider input").forEach(r => { const f = () => r.style.setProperty("--v", r.value + "%"); r.addEventListener("input", f); f(); });
-  // music
-  let playing = true, prog = 32;
+  // music — ALL CAPS (MF DOOM · Madvillain) visualizer + hover Island to pause + optional original lo-fi synth beat
+  const TRACK_DUR = 131; // 2:11
+  let userPaused = false, hoverPaused = false, secPos = 42;
+  let audioCtx = null, beatTimer = 0, synthOn = false, stepIdx = 0;
   const playBtn = $("#npPlay"), eq = $("#npEq"), fill = $("#npFill");
-  playBtn.addEventListener("click", () => { playing = !playing; eq.classList.toggle("paused", !playing); $("use", playBtn).setAttribute("href", playing ? "#i-pause" : "#i-play"); });
-  setInterval(() => { if (!playing) return; prog = (prog + 0.5) % 100; fill.style.setProperty("--p", prog + "%"); }, 400);
+  const islNp = $("#islNp"), npCur = $("#npCur"), npStatus = $("#npStatus"), npSynth = $("#npSynth");
+  const isPlaying = () => !userPaused && !hoverPaused;
+  const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+  function syncMusicUi() {
+    const active = isPlaying();
+    eq.classList.toggle("paused", !active);
+    islNp?.classList.toggle("paused", !active);
+    $("use", playBtn).setAttribute("href", active ? "#i-pause" : "#i-play");
+    if (npStatus) {
+      npStatus.textContent = userPaused ? "Paused" : (hoverPaused ? "Paused · hovering Island" : "Playing · hover Island to pause");
+    }
+    fill.style.setProperty("--p", ((secPos / TRACK_DUR) * 100).toFixed(2) + "%");
+    if (npCur) npCur.textContent = fmtTime(secPos);
+    if (synthOn && active) startBeat(); else stopBeat();
+  }
+
+  // Optional original Web Audio boom-bap groove (synthesized locally, zero copyrighted audio)
+  function startBeat() {
+    if (beatTimer) return;
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const bpmMs = 155; // ~96 BPM 16th-note groove
+    beatTimer = setInterval(() => {
+      if (!audioCtx || !synthOn || !isPlaying()) return;
+      const t = audioCtx.currentTime;
+      const s = stepIdx % 16;
+      // Kick on 0, 7, 10
+      if (s === 0 || s === 7 || s === 10) {
+        const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+        osc.frequency.setValueAtTime(118, t); osc.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+        g.gain.setValueAtTime(0.28, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        osc.connect(g).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.23);
+      }
+      // Snare on 4, 12
+      if (s === 4 || s === 12) {
+        const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.09, audioCtx.sampleRate);
+        const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+        const src = audioCtx.createBufferSource(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+        src.buffer = buf; f.type = "bandpass"; f.frequency.value = 1800; g.gain.value = 0.16;
+        src.connect(f).connect(g).connect(audioCtx.destination); src.start(t);
+      }
+      // Subtle swung hat
+      if (s % 2 === 0 || s === 15) {
+        const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.03, audioCtx.sampleRate);
+        const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+        const src = audioCtx.createBufferSource(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+        src.buffer = buf; f.type = "highpass"; f.frequency.value = 7200; g.gain.value = 0.05;
+        src.connect(f).connect(g).connect(audioCtx.destination); src.start(t);
+      }
+      stepIdx++;
+    }, bpmMs);
+  }
+  function stopBeat() { if (beatTimer) { clearInterval(beatTimer); beatTimer = 0; } }
+
+  playBtn.addEventListener("click", () => { userPaused = !userPaused; syncMusicUi(); });
+  $("#npRestart")?.addEventListener("click", () => { secPos = 0; stepIdx = 0; syncMusicUi(); });
+  npSynth?.addEventListener("click", () => {
+    synthOn = !synthOn;
+    npSynth.classList.toggle("on", synthOn);
+    npSynth.textContent = synthOn ? "Audio: Beat" : "Audio: Off";
+    syncMusicUi();
+  });
+
+  // Hovering over the Dynamic Island pauses playback cleanly and resumes on leave
+  island.addEventListener("pointerenter", () => {
+    if (!userPaused) { hoverPaused = true; syncMusicUi(); }
+  });
+  island.addEventListener("pointerleave", () => {
+    if (hoverPaused) { hoverPaused = false; syncMusicUi(); }
+  });
+
+  setInterval(() => {
+    if (!isPlaying()) return;
+    secPos = (secPos + 0.4) % TRACK_DUR;
+    fill.style.setProperty("--p", ((secPos / TRACK_DUR) * 100).toFixed(2) + "%");
+    if (npCur) npCur.textContent = fmtTime(secPos);
+  }, 400);
+  syncMusicUi();
 
   /* ───────────── Live desktop preview ───────────── */
   const APPS = [
@@ -221,7 +300,7 @@
   const demoIsland = $("#demoIsland"), demoIn = $("#demoIn");
   const STATES = {
     idle: { w: 300, h: 44, r: 22, html: () => `<div class="di di--idle"><span class="eq" style="visibility:hidden"></span><span class="t">${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span><span class="s">Atrium</span></div>` },
-    music: { w: 430, h: 122, r: 34, html: () => `<div class="di di--music"><div class="big"></div><div class="grow"><div class="t">Glass Hours</div><div class="s">Atrium Ambient</div><div class="bar" style="margin:12px 0 4px"><i></i></div></div><span class="eq" style="height:34px;align-self:flex-start;margin-top:6px"><i></i><i></i><i></i><i></i></span></div>` },
+    music: { w: 430, h: 122, r: 34, html: () => `<div class="di di--music"><div class="big" style="display:grid;place-items:center;background:#16191e;border:1px solid rgba(48,209,88,.35)"><svg viewBox="0 0 64 64" width="44" height="44"><path d="M18 22 L32 16 L46 22 L44 39 L37 46 L35 38 L29 38 L27 46 L20 39 Z" fill="#cfd6e0"/><path d="M22 27 L29 29 L23 32 Z M42 27 L35 29 L41 32 Z" fill="#0d1015"/><circle cx="32" cy="21" r="2.2" fill="#e13c4f"/></svg></div><div class="grow"><div class="t">ALL CAPS</div><div class="s">MF DOOM · Madvillain</div><div class="bar" style="margin:12px 0 4px"><i style="background:#30d158"></i></div></div><span class="eq" style="height:34px;align-self:flex-start;margin-top:6px"><i></i><i></i><i></i><i></i></span></div>` },
     timer: { w: 240, h: 48, r: 24, html: () => `<div class="di"><svg class="ring" viewBox="0 0 30 30"><circle class="bg" cx="15" cy="15" r="13"/><circle class="fg" cx="15" cy="15" r="13"/></svg><span class="grow t" id="tmr">04:12</span><span class="s">Tea</span></div>` },
     ai: { w: 350, h: 62, r: 31, html: () => `<div class="di"><span class="orb"></span><div class="grow"><div class="t">Listening…</div><div class="s">“Open Spotify and play something chill”</div></div><span class="wave"><i></i><i></i><i></i><i></i><i></i></span></div>` },
     charge: { w: 290, h: 48, r: 24, html: () => `<div class="di"><svg width="16" height="16" style="color:#30d158"><use href="#i-bolt"/></svg><span class="grow t">Charging</span><span class="batt"><i></i></span><span class="s">82%</span></div>` },
