@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Atrium OS — a desktop that feels alive</title>
+<title>Atrium OS — A desktop with superpowers</title>
 <meta name="description" content="Atrium OS is a Linux desktop built around the Dynamic Island: liquid-glass materials, a local-first AI assistant, and one place to run Linux, Windows, Android and macOS apps.">
 <meta name="theme-color" content="#07090d">
-<meta property="og:title" content="Atrium OS — a desktop that feels alive">
+<meta property="og:title" content="Atrium OS — A desktop with superpowers">
 <meta property="og:description" content="Dynamic Island. Liquid glass. Local-first AI. Run anything.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://atrium.sadaani.com/">
@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=8">
+<link rel="stylesheet" href="assets/css/style.css?v=10">
 </head>
 <body>
 
@@ -197,15 +197,26 @@
 <div class="island-scrim" id="islScrim"></div>
 
 <!-- ───────── Hero ───────── -->
-<header class="hero" id="top" data-section="Atrium" data-icon="assistant" data-blurb="A desktop that feels alive.">
-  <div class="hero__glow" aria-hidden="true"></div>
+<header class="hero" id="top" data-section="Atrium" data-icon="assistant" data-blurb="A desktop with superpowers.">
+  <canvas class="hero__fx" id="heroFx" aria-hidden="true"></canvas>
+  <div class="hero__grid" aria-hidden="true"></div>
+  <div class="hero__glow" id="heroGlow" aria-hidden="true"></div>
   <div class="wrap hero__inner">
-    <a class="pill-link reveal" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener">
-      <span class="dot"></span> Early preview · follow along on GitHub <svg><use href="#i-arrow"/></svg>
-    </a>
-    <svg class="hero__logo reveal" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".25"/></svg>
-    <h1 class="reveal">A desktop that<br><span class="grad">feels alive.</span></h1>
+    <button class="hero__prism reveal" id="heroPrism" type="button" aria-label="Pulse Atrium logo">
+      <span class="hero__ring hero__ring--a" aria-hidden="true"></span>
+      <span class="hero__ring hero__ring--b" aria-hidden="true"></span>
+      <span class="hero__ripple" id="heroRipple" aria-hidden="true"></span>
+      <svg class="hero__logo" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".28"/></svg>
+    </button>
+    <h1 class="reveal">A desktop with<br><span class="grad grad--alive">superpowers.</span></h1>
     <p class="lede reveal">Atrium OS wraps Linux in a Dynamic Island, liquid-glass materials and a local-first AI&nbsp;assistant — with one place to run Linux, Windows, Android and macOS&nbsp;apps.</p>
+    <div class="powers reveal" id="heroPowers" role="group" aria-label="Atrium OS highlights">
+      <a class="power" href="#island-demo" data-color="56,189,248" data-icon="clock" data-blurb="One morphing capsule for everything."><svg><use href="#i-layers"/></svg> Dynamic Island</a>
+      <a class="power" href="#materials" data-color="192,132,252" data-icon="photos" data-blurb="Live blur &amp; specular refraction."><svg><use href="#i-sun"/></svg> Liquid Glass</a>
+      <a class="power" href="#ai" data-color="129,140,248" data-icon="assistant" data-blurb="Local-first models &amp; real tool calls."><svg><use href="#i-bolt"/></svg> Local AI</a>
+      <a class="power" href="#run" data-color="48,209,88" data-icon="appmanager" data-blurb="Linux, Windows, Android &amp; macOS."><svg><use href="#i-chip"/></svg> Run Any App</a>
+      <a class="power" href="#customize" data-color="251,146,60" data-icon="settings" data-blurb="HTML &amp; Wallpaper Engine packs."><svg><use href="#i-image"/></svg> Live Wallpapers</a>
+    </div>
     <div class="cta reveal">
       <a class="btn btn--primary" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> View on GitHub</a>
       <a class="btn" href="#desktop">Try the live desktop <svg><use href="#i-arrow"/></svg></a>
@@ -426,6 +437,16 @@
   </div>
 </section>
 
+<!-- ───────── Atrium TVOS (blank placeholder) ───────── -->
+<section class="sec sec--tvos" id="tvos" data-section="TVOS" data-icon="layers" data-blurb="Atrium TVOS.">
+  <div class="wrap">
+    <div class="tvos-box reveal">
+      <h2>Atrium TVOS</h2>
+      <a class="btn" href="tvos/">Switch to Atrium TVOS <svg><use href="#i-arrow"/></svg></a>
+    </div>
+  </div>
+</section>
+
 <!-- ───────── Get it ───────── -->
 <section class="sec sec--cta" id="get" data-section="Get Atrium" data-icon="store" data-blurb="Early preview.">
   <div class="wrap">
@@ -449,6 +470,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=9" defer></script>
+<script src="assets/js/main.js?v=10" defer></script>
 </body>
 </html>

@@ -742,6 +742,117 @@ Style:
   // stagger children of revealed grids
   $$(".grid3,.grid4,.bento,.appgrid,.mats,.stack").forEach(g => [...g.children].forEach(k => { k.classList.add("reveal"); rio.observe(k); }));
 
+  /* ───────────── Interactive hero (tilt prism, aurora, particle mesh, power chips) ───────────── */
+  const hero = $("#top"), heroPrism = $("#heroPrism"), heroRipple = $("#heroRipple"), heroCanvas = $("#heroFx");
+  if (hero) {
+    let px = 0.5, py = 0.36, tx = 0.5, ty = 0.36, heroRaf = 0;
+    const setHeroVars = () => {
+      px += (tx - px) * 0.12;
+      py += (ty - py) * 0.12;
+      hero.style.setProperty("--hx", (px * 100).toFixed(2) + "%");
+      hero.style.setProperty("--hy", (py * 100).toFixed(2) + "%");
+      if (heroPrism) {
+        heroPrism.style.setProperty("--ry", ((px - 0.5) * 26).toFixed(2) + "deg");
+        heroPrism.style.setProperty("--rx", ((0.5 - py) * 22).toFixed(2) + "deg");
+      }
+      if (Math.abs(tx - px) > 0.001 || Math.abs(ty - py) > 0.001) {
+        heroRaf = requestAnimationFrame(setHeroVars);
+      } else {
+        heroRaf = 0;
+      }
+    };
+    hero.addEventListener("pointermove", e => {
+      const r = hero.getBoundingClientRect();
+      tx = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
+      ty = Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height)));
+      if (!heroRaf && !reduceMotion) heroRaf = requestAnimationFrame(setHeroVars);
+    });
+    hero.addEventListener("pointerleave", () => {
+      tx = 0.5; ty = 0.36;
+      if (!heroRaf && !reduceMotion) heroRaf = requestAnimationFrame(setHeroVars);
+    });
+    heroPrism?.addEventListener("click", () => {
+      if (heroRipple) {
+        heroRipple.classList.remove("pop");
+        void heroRipple.offsetWidth;
+        heroRipple.classList.add("pop");
+      }
+      const colors = ["56,189,248", "129,140,248", "192,132,252", "48,209,88", "251,146,60"];
+      const next = colors[Math.floor(Math.random() * colors.length)];
+      hero.style.setProperty("--pcolor", next);
+      showToast({ name: "Atrium OS", icon: "assistant", blurb: "A desktop with superpowers." });
+    });
+
+    $$("#heroPowers .power").forEach(btn => {
+      const c = btn.dataset.color || "56,189,248";
+      btn.style.setProperty("--pc", c);
+      btn.addEventListener("pointerenter", () => {
+        hero.style.setProperty("--pcolor", c);
+        btn.classList.add("is-lit");
+      });
+      btn.addEventListener("pointerleave", () => btn.classList.remove("is-lit"));
+      btn.addEventListener("click", () => {
+        if (btn.dataset.blurb) showToast({ name: btn.textContent.trim(), icon: btn.dataset.icon || "assistant", blurb: btn.dataset.blurb });
+      });
+    });
+
+    // Lightweight interactive particle constellation
+    if (heroCanvas && !reduceMotion) {
+      const ctx = heroCanvas.getContext("2d");
+      let w = 0, h = 0, dpr = Math.min(2, devicePixelRatio || 1), pts = [], heroVisible = true;
+      const resizeHeroFx = () => {
+        const r = hero.getBoundingClientRect();
+        w = r.width; h = r.height;
+        heroCanvas.width = Math.max(1, Math.floor(w * dpr));
+        heroCanvas.height = Math.max(1, Math.floor(h * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const count = Math.min(38, Math.max(18, Math.floor(w / 38)));
+        pts = Array.from({ length: count }, () => ({
+          x: Math.random() * w,
+          y: Math.random() * h,
+          vx: (Math.random() - 0.5) * 0.35,
+          vy: (Math.random() - 0.5) * 0.35,
+          r: 1.2 + Math.random() * 1.6
+        }));
+      };
+      resizeHeroFx();
+      addEventListener("resize", resizeHeroFx);
+      new IntersectionObserver(([e]) => { heroVisible = e.isIntersecting; }).observe(hero);
+
+      const drawFx = () => {
+        if (heroVisible) {
+          ctx.clearRect(0, 0, w, h);
+          const rgb = getComputedStyle(hero).getPropertyValue("--pcolor").trim() || "56,189,248";
+          const mx = px * w, my = py * h;
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            p.x += p.vx; p.y += p.vy;
+            if (p.x < 0 || p.x > w) p.vx *= -1;
+            if (p.y < 0 || p.y > h) p.vy *= -1;
+            const dx = mx - p.x, dy = my - p.y, md = Math.hypot(dx, dy);
+            if (md < 180 && md > 1) { p.x += (dx / md) * 0.25; p.y += (dy / md) * 0.25; }
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(${rgb},${md < 200 ? 0.65 : 0.28})`;
+            ctx.fill();
+            for (let j = i + 1; j < pts.length; j++) {
+              const q = pts[j], d = Math.hypot(p.x - q.x, p.y - q.y);
+              if (d < 115) {
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+                ctx.strokeStyle = `rgba(${rgb},${((1 - d / 115) * 0.16).toFixed(3)})`;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+              }
+            }
+          }
+        }
+        requestAnimationFrame(drawFx);
+      };
+      requestAnimationFrame(drawFx);
+    }
+  }
+
   /* ───────────── init ───────────── */
   setTheme(root.dataset.theme, false);
   applySize();
