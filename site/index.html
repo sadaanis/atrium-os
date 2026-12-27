@@ -15,7 +15,8 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=21">
+<link rel="stylesheet" href="assets/css/style.css?v=22">
+<link rel="stylesheet" href="assets/css/docs.css?v=22">
 </head>
 <body>
 
@@ -674,6 +675,31 @@
   </div>
 </section>
 
+<!-- ───────── Documentation hub ───────── -->
+<section class="sec sec--dark" id="docs" data-section="Docs" data-icon="notes" data-blurb="Guides, shortcuts &amp; upstream links.">
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">Documentation</span>
+      <h2>Everything, clearly&nbsp;documented.</h2>
+      <p>Atrium-specific guides for the installer, Dynamic Island, shortcuts, runtimes, AI and snapshots — linking directly to the <b>Arch&nbsp;Wiki</b> and <b>Impasto</b> docs where upstream already covers it best.</p>
+    </div>
+    <div class="docs-hub reveal">
+      <a class="docs-hub__card" href="docs/#install"><span class="eyebrow">Start</span><h3>Installation &amp; deferred apps</h3><p>ISO verification, USB flashing, LUKS2, dual-boot, and automatic Wi-Fi package downloads.</p></a>
+      <a class="docs-hub__card" href="docs/#shell"><span class="eyebrow">Desktop</span><h3>Dynamic Island &amp; presets</h3><p>Four presets, four materials, light/dark mode, Snap Layouts, and Impasto shell guides.</p></a>
+      <a class="docs-hub__card" href="docs/#keys"><span class="eyebrow">Reference</span><h3>Keyboard shortcuts</h3><p>Full keybind tables straight from <code>modules/keybinds.lua</code> plus <code>keys.tsv</code> overrides.</p></a>
+      <a class="docs-hub__card" href="docs/#runtimes"><span class="eyebrow">Software</span><h3>LAM, WAM, MAM &amp; DAM</h3><p>Pacman, AUR, Flatpak, AppImages, Wine/Proton, Tiny11 VM, Waydroid, and Darling.</p></a>
+      <a class="docs-hub__card" href="docs/#ai"><span class="eyebrow">Intelligence</span><h3>AI, audio &amp; themes</h3><p>Local LLMs, voice I/O, headless libjamesdsp, live HTML/zip wallpapers, and icon packs.</p></a>
+      <a class="docs-hub__card" href="docs/#system"><span class="eyebrow">System</span><h3>Snapshots &amp; troubleshooting</h3><p>Btrfs/Limine rollback, key filesystem paths, watchdog restarts, and upstream index.</p></a>
+    </div>
+    <div class="docs-hub__cta reveal">
+      <a class="btn btn--mono" href="docs/">Open full documentation <svg><use href="#i-arrow"/></svg></a>
+      <a class="btn" href="https://wiki.archlinux.org/" target="_blank" rel="noopener">Arch Wiki ↗</a>
+      <a class="btn" href="https://github.com/andreumassanet/impasto#readme" target="_blank" rel="noopener">Impasto docs ↗</a>
+      <a class="btn" href="https://wiki.hypr.land/" target="_blank" rel="noopener">Hyprland Wiki ↗</a>
+    </div>
+  </div>
+</section>
+
 <!-- ───────── Download v0.1 ───────── -->
 <section class="sec sec--cta" id="download" data-section="Download" data-icon="store" data-blurb="Atrium OS v0.1 ISO.">
   <div class="wrap">
@@ -710,6 +736,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=21" defer></script>
+<script src="assets/js/main.js?v=22" defer></script>
 </body>
 </html>

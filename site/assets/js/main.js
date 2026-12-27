@@ -1316,7 +1316,9 @@ Style:
       { label: "Download Atrium OS v0.1 ISO", hint: "4.46 GiB", icon: "i-arrow", keys: "download iso v0.1 install image r2",
         run: () => { closeHPal(); $("#download")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
       { label: "Switch to Atrium TVOS", hint: "TVOS", icon: "i-layers", keys: "tvos tv living room switch",
-        run: () => { location.href = "tvos/"; } }
+        run: () => { location.href = "tvos/"; } },
+      { label: "Open Documentation", hint: "Guides", icon: "i-terminal", keys: "docs documentation arch impasto wiki shortcuts install help",
+        run: () => { location.href = "docs/"; } }
     ];
 
     let filtered = ACTIONS.slice(), sel = 0;

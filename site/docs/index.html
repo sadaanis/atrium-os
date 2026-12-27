@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Documentation — Atrium OS v0.1</title>
+<meta name="description" content="Complete Atrium OS v0.1 documentation: installation, deferred packages, Dynamic Island, shortcuts, LAM/WAM/MAM/DAM runtimes, local AI, audio, snapshots, and upstream Arch Wiki and Impasto links.">
+<meta name="theme-color" content="#07090d">
+<link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/css/style.css?v=22">
+<link rel="stylesheet" href="../assets/css/docs.css?v=22">
+<script>
+  try {
+    const t = localStorage.getItem("atrium-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.dataset.theme = t;
+    document.documentElement.style.colorScheme = t;
+  } catch {}
+</script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="gDocsLogo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/><stop offset=".55" stop-color="#818cf8"/><stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 0-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2 0-.4-.5-1.6.2-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<header class="docs-top">
+  <div class="docs-top__in">
+    <a class="docs-brand" href="../">
+      <svg viewBox="0 0 64 64" width="22" height="22" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gDocsLogo)" stroke-width="6" stroke-linejoin="round"/><polygon points="32,23 43,43 21,43" fill="url(#gDocsLogo)" fill-opacity=".24"/></svg>
+      <span>Atrium OS</span>
+      <span class="docs-brand__tag">docs · v0.1</span>
+    </a>
+
+    <div class="docs-search">
+      <svg><use href="#i-search"/></svg>
+      <input id="docsSearch" type="search" placeholder="Search docs…" aria-label="Search documentation">
+      <kbd>/</kbd>
+    </div>
+
+    <div class="docs-top__acts">
+      <button type="button" class="docs-iconbtn docs-menu-btn" id="docsMenuBtn">Menu</button>
+      <button type="button" class="docs-iconbtn" id="docsThemeBtn">Light</button>
+      <a class="docs-iconbtn" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> Source</a>
+    </div>
+  </div>
+</header>
+
+<div class="docs-layout">
+  <aside class="docs-side" id="docsSide" aria-label="Documentation sections">
+    <div class="docs-side__group">
+      <span class="docs-side__label">Start here</span>
+      <a href="#overview">Overview &amp; architecture</a>
+      <a href="#install">Installation &amp; deferred apps</a>
+    </div>
+    <div class="docs-side__group">
+      <span class="docs-side__label">Desktop</span>
+      <a href="#shell">Dynamic Island &amp; presets</a>
+      <a href="#keys">Keyboard shortcuts</a>
+      <a href="#apps">First-party apps</a>
+    </div>
+    <div class="docs-side__group">
+      <span class="docs-side__label">Software &amp; AI</span>
+      <a href="#runtimes">LAM, WAM, MAM &amp; DAM</a>
+      <a href="#ai">Atrium AI, audio &amp; themes</a>
+    </div>
+    <div class="docs-side__group">
+      <span class="docs-side__label">Administration</span>
+      <a href="#system">System, snapshots &amp; paths</a>
+      <a href="#troubleshooting">Troubleshooting</a>
+      <a href="#upstream">Upstream docs index</a>
+    </div>
+    <div class="docs-side__group">
+      <span class="docs-side__label">External</span>
+      <a href="https://wiki.archlinux.org/title/Installation_guide" target="_blank" rel="noopener">Arch Wiki <small>↗</small></a>
+      <a href="https://github.com/andreumassanet/impasto#readme" target="_blank" rel="noopener">Impasto docs <small>↗</small></a>
+      <a href="https://wiki.hypr.land/" target="_blank" rel="noopener">Hyprland Wiki <small>↗</small></a>
+      <a href="../#download">Download v0.1 <small>←</small></a>
+    </div>
+  </aside>
+
+  <main class="docs-main">
+    <div class="docs-hero">
+      <span class="eyebrow">Documentation · v0.1</span>
+      <h1>Atrium OS docs.</h1>
+      <p>Everything specific to Atrium OS — installer flow, Dynamic Island shell, shortcuts, compatibility runtimes, local AI, audio, and system paths. Where upstream already explains a topic best, we link straight to the <b>Arch Wiki</b>, <b>Impasto</b>, <b>Hyprland</b>, and <b>CachyOS</b> docs instead of rewriting them.</p>
+      <div class="docs-hero__links">
+        <a class="btn btn--mono" href="#install">Install v0.1 <svg><use href="#i-arrow"/></svg></a>
+        <a class="btn" href="#keys">Keyboard shortcuts</a>
+        <a class="btn" href="#upstream">Upstream index</a>
+      </div>
+    </div>
+
+    <div class="docs-empty" id="docsEmpty">No sections match that search. Try clearing the search box or checking the <a href="https://wiki.archlinux.org/" target="_blank" rel="noopener">Arch Wiki</a>.</div>
+
+    <!-- 1. Overview -->
+    <section class="docs-sec" id="overview" data-keywords="architecture overview stack arch cachyos hyprland quickshell impasto rust jamesdsp btrfs limine">
+      <h2>Overview &amp; architecture</h2>
+      <p>Atrium OS v0.1 is an Arch Linux / CachyOS desktop built on top of <a href="https://github.com/andreumassanet/impasto" target="_blank" rel="noopener">Impasto</a> (GPL-3.0). It pairs a Hyprland Wayland compositor configured in Lua with a Quickshell (Qt&nbsp;6 / QML) shell, a Rust system daemon, a headless C audio DSP engine, and twelve native Qt&nbsp;Quick apps.</p>
+
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>Layer</th><th>Implementation</th><th>Upstream docs</th></tr></thead>
+          <tbody>
+            <tr><td>Shell &amp; UI</td><td>Quickshell (Qt&nbsp;6 / QML) — Dynamic Island, bar, dock, lock, launcher &amp; 12 apps</td><td><a href="https://github.com/andreumassanet/impasto#readme" target="_blank" rel="noopener">Impasto README</a> · <a href="https://quickshell.org/" target="_blank" rel="noopener">Quickshell</a></td></tr>
+            <tr><td>Compositor</td><td>Hyprland with Lua config (<code>os/hypr/hyprland.lua</code> &amp; <code>modules/*.lua</code>)</td><td><a href="https://wiki.hypr.land/" target="_blank" rel="noopener">Hyprland Wiki</a> · <a href="https://wiki.archlinux.org/title/Hyprland" target="_blank" rel="noopener">Arch: Hyprland</a></td></tr>
+            <tr><td>Base OS</td><td>Arch Linux / CachyOS repositories, <code>pacman</code> &amp; AUR</td><td><a href="https://wiki.cachyos.org/" target="_blank" rel="noopener">CachyOS Wiki</a> · <a href="https://wiki.archlinux.org/title/Pacman" target="_blank" rel="noopener">Arch: Pacman</a></td></tr>
+            <tr><td>System daemons</td><td><code>anid-sysd</code> / <code>anid-routerd</code> (Rust), <code>anidos-qs-watchdog</code></td><td><a href="https://wiki.archlinux.org/title/Systemd" target="_blank" rel="noopener">Arch: systemd</a> · <a href="https://wiki.archlinux.org/title/Polkit" target="_blank" rel="noopener">Arch: Polkit</a></td></tr>
+            <tr><td>Audio engine</td><td>PipeWire + headless <code>libjamesdsp</code> DSP controlled from Settings</td><td><a href="https://wiki.archlinux.org/title/PipeWire" target="_blank" rel="noopener">Arch: PipeWire</a></td></tr>
+            <tr><td>Storage &amp; boot</td><td>Btrfs + Snapper snapshots + Limine bootloader + optional LUKS2</td><td><a href="https://wiki.archlinux.org/title/Btrfs" target="_blank" rel="noopener">Btrfs</a> · <a href="https://wiki.archlinux.org/title/Snapper" target="_blank" rel="noopener">Snapper</a> · <a href="https://wiki.archlinux.org/title/Limine" target="_blank" rel="noopener">Limine</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <b>Atrium OS vs upstream Impasto</b>
+        <p>Core shell design principles (the island, optical blur/refraction, launcher patterns, lock screen, and Spanish-layout-safe keybind philosophy) come from upstream Impasto. Atrium OS adds the native Qt/QML installer, four desktop presets, first-party app suite, LAM/WAM/MAM/DAM compatibility managers, headless audio integration, live web wallpapers, local AI tooling, and deferred post-install downloads.</p>
+      </div>
+    </section>
+
+    <!-- 2. Install -->
+    <section class="docs-sec" id="install" data-keywords="install iso download sha256 verify usb flash uefi luks2 dual boot offline deferred wifi networkmanager">
+      <h2>Installation &amp; deferred apps</h2>
+      <p>The v0.1 live image (<b>4.46 GiB</b>, <code>x86_64</code>, UEFI) is hosted on Cloudflare R2 at <a href="https://atrium-iso.sadaani.com/AtriumOS-v0.1-x86_64.iso">atrium-iso.sadaani.com</a>. Verify the checksum before flashing.</p>
+
+      <div class="codeblock">
+        <div class="codeblock__bar"><span>Verify ISO SHA-256</span><button type="button" class="codeblock__copy">Copy</button></div>
+        <pre><code>curl -fLO https://atrium-iso.sadaani.com/AtriumOS-v0.1-x86_64.iso
+curl -fLO https://atrium-iso.sadaani.com/AtriumOS-v0.1-x86_64.iso.sha256
+sha256sum -c AtriumOS-v0.1-x86_64.iso.sha256
+# Expected: cf75097052402db9439813f5555ddd546b2a93b2c16b01af4f334a744f7b12d0</code></pre>
+      </div>
+
+      <h3>Flashing &amp; installer options</h3>
+      <ol>
+        <li><b>Create a bootable USB</b> using Ventoy, BalenaEtcher, or <code>dd</code> — see the Arch Wiki guide below for exact device safety checks.</li>
+        <li><b>Boot in UEFI mode</b> (disable Secure Boot if your firmware rejects unsigned kernels).</li>
+        <li><b>Use the native Qt/QML installer</b> to connect Wi-Fi (optional), pick your locale/timezone, select your desktop style &amp; toggle default apps, configure storage (full-disk Btrfs, optional <b>LUKS2</b> encryption, or dual-boot alongside Windows), create your user account, and install.</li>
+        <li><b>First-boot onboarding</b> runs once to finish theme/material selection and optionally download local AI models (Bonsai/Nanbeige LLM, Moonshine ASR, Kokoro or ZONOS3 TTS).</li>
+      </ol>
+
+      <div class="callout callout--ok">
+        <b>Offline installs &amp; automatic deferred downloads</b>
+        <p>To keep the v0.1 ISO lean, heavy optional extras — including Waydroid GAPPS, Wine runtimes, extra icon themes, and CJK fonts — are queued in <code>/var/lib/atrium/deferred-apps.list</code>. Once you connect to the internet, the NetworkManager dispatcher (<code>/etc/NetworkManager/dispatcher.d/90-atrium-deferred-install</code>) automatically launches <code>/usr/lib/anid/anidos-deferred-apps</code> (also enabled via <code>anidos-deferred-apps.service</code>) with locking and <code>db.lck</code> retry handling.</p>
+      </div>
+
+      <div class="up-links">
+        <a class="up-link" href="https://wiki.archlinux.org/title/USB_flash_installation_medium" target="_blank" rel="noopener"><span>Arch Wiki</span> USB flash guide</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Installation_guide" target="_blank" rel="noopener"><span>Arch Wiki</span> Installation guide</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Dm-crypt/Encrypting_an_entire_system" target="_blank" rel="noopener"><span>Arch Wiki</span> LUKS2 encryption</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Dual_boot_with_Windows" target="_blank" rel="noopener"><span>Arch Wiki</span> Dual boot with Windows</a>
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#installation" target="_blank" rel="noopener"><span>Impasto</span> Upstream setup</a>
+      </div>
+    </section>
+
+    <!-- 3. Shell -->
+    <section class="docs-sec" id="shell" data-keywords="dynamic island presets signature macos windows hyprland classic materials solid glass liquid transparent dock zen snap layouts light dark">
+      <h2>Dynamic Island, presets &amp; materials</h2>
+      <p>The Dynamic Island sits centered at the top of the screen and handles workspace indicators, clock, live media, notifications, quick controls, the launcher, and Atrium AI chat. Hovering reveals the summary overview; tapping <kbd>Super</kbd> solo (released in under 1.5s with no other key) opens the control centre.</p>
+
+      <div class="docs-grid2">
+        <div class="docs-card"><span class="docs-card__tag">Preset</span><b>Atrium Signature</b><p>Default layout built around the floating Dynamic Island with no traditional dock cluttering the bottom edge.</p></div>
+        <div class="docs-card"><span class="docs-card__tag">Preset</span><b>macOS</b><p>Slim top menu bar paired with a bottom magnifying dock and traffic-light window controls.</p></div>
+        <div class="docs-card"><span class="docs-card__tag">Preset</span><b>Windows</b><p>Bottom taskbar with centered apps, system tray, and optional dock hiding/positioning in Settings.</p></div>
+        <div class="docs-card"><span class="docs-card__tag">Preset</span><b>Hyprland Classic</b><p>Minimal top bar, keyboard-first tiling workflow, and classic launcher/menu while keeping Atrium internals.</p></div>
+      </div>
+
+      <h3>Surface materials</h3>
+      <ul>
+        <li><b>Solid</b> — pure opaque black/white surfaces, zero blur, lowest GPU overhead.</li>
+        <li><b>Glass</b> — tinted frosted blur over your wallpaper with crisp lit borders (default).</li>
+        <li><b>Liquid</b> — higher-transparency optical glass with specular highlight and refraction.</li>
+        <li><b>Transparent (dock-only)</b> — removes the dock capsule entirely so only icons/labels float on the desktop.</li>
+      </ul>
+
+      <p>Both <b>Dark</b> and <b>Light</b> modes are first-class, automatically swapping wallpapers, icon glyphs (separate dark/light sets), and surface contrast. Press <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Up</kbd> to open Windows-style Snap Layouts for floating windows, or <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>B</kbd> for Zen mode.</p>
+
+      <div class="up-links">
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#the-island" target="_blank" rel="noopener"><span>Impasto</span> The island</a>
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#the-bar" target="_blank" rel="noopener"><span>Impasto</span> The bar</a>
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#the-desktop" target="_blank" rel="noopener"><span>Impasto</span> The desktop</a>
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#liquid-glass" target="_blank" rel="noopener"><span>Impasto</span> Liquid glass</a>
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#everything-else-in-the-island" target="_blank" rel="noopener"><span>Impasto</span> Island features</a>
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#lock-and-login" target="_blank" rel="noopener"><span>Impasto</span> Lock &amp; login</a>
+      </div>
+    </section>
+
+    <!-- 4. Keys -->
+    <section class="docs-sec" id="keys" data-keywords="shortcuts keybinds keyboard super bindings lua keys.tsv alt tab capture screenshot record vm store">
+      <h2>Keyboard shortcuts</h2>
+      <p>All defaults live in <code>os/hypr/modules/keybinds.lua</code> and can be customized per profile in <b>Settings → Keys</b> (which writes <code>~/.local/state/quickshell/keys.tsv</code> and reloads Hyprland automatically). Press <kbd>Super</kbd>+<kbd>H</kbd> anytime to view live bindings read from <code>hyprctl binds</code>.</p>
+
+      <h3>Applications &amp; Dynamic Island</h3>
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>Binding</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Super</kbd> (tap &lt;1.5s)</td><td>Toggle Dynamic Island control centre</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Space</kbd></td><td>Open app &amp; action launcher</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Return</kbd> / <kbd>E</kbd> / <kbd>B</kbd></td><td>Terminal / File manager / Browser</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>A</kbd></td><td>Open Atrium AI chat inside the Dynamic Island</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Z</kbd> / <kbd>XF86Assistant</kbd></td><td>Push-to-talk voice assistant</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>I</kbd></td><td>Open Atrium Store embedded in the Island</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd></td><td>Open Virtual Machines manager</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>V</kbd> / <kbd>.</kbd> / <kbd>Shift</kbd>+<kbd>C</kbd></td><td>Clipboard history / Emoji picker / Colour picker</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>,</kbd> / <kbd>T</kbd> / <kbd>Shift</kbd>+<kbd>T</kbd></td><td>Settings / Appearance / Palette picker</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>S</kbd> / <kbd>K</kbd> / <kbd>U</kbd> / <kbd>Y</kbd></td><td>Notes / Task board / System stats / Screen time</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>G</kbd> / <kbd>Shift</kbd>+<kbd>G</kbd></td><td>Toggle Game Mode / Games drawer</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> / <kbd>O</kbd> / <kbd>H</kbd></td><td>Camera effects / Dev servers / Key sheet</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Windows, workspaces &amp; screens</h3>
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>Binding</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Super</kbd>+<kbd>Q</kbd> / <kbd>Shift</kbd>+<kbd>Q</kbd></td><td>Close / force-kill focused window</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>F</kbd> / <kbd>Alt</kbd>+<kbd>F</kbd></td><td>Fullscreen / Maximize (keeping bar)</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd></td><td>Float/tile centred (60% monitor; Hyprland Classic: control menu)</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Up</kbd></td><td>Open Snap Layouts &amp; Snap Assist</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>M</kbd> / <kbd>Shift</kbd>+<kbd>M</kbd></td><td>Minimize toggle / Restore minimized window</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>P</kbd> / <kbd>J</kbd> / <kbd>Shift</kbd>+<kbd>L</kbd></td><td>Pseudo-tile / Flip split / Cycle layout</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Arrows</kbd> / <kbd>Shift</kbd>+<kbd>Arrows</kbd></td><td>Focus / Move window directionally</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>LMB</kbd> / <kbd>RMB</kbd></td><td>Drag / Resize window with mouse</td></tr>
+            <tr><td><kbd>Alt</kbd>+<kbd>Tab</kbd> / <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Per-workspace window switcher</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>1–0</kbd> / <kbd>Shift</kbd>+<kbd>1–0</kbd></td><td>Switch / Move window to workspace 1–10</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Tab</kbd></td><td>Workspace overview</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>Focus monitor (add <kbd>Shift</kbd> to swap workspaces)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Capture, session &amp; utilities</h3>
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>Binding</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> / <kbd>Print</kbd></td><td>Open capture surface (screenshots &amp; annotation)</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></td><td>Start or stop screen recording</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>L</kbd> / <kbd>X</kbd> / <kbd>Esc</kbd></td><td>Lock screen / Session &amp; power menu</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Toggle Zen bar / Hide desktop widgets</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td>Toggle display power (DPMS)</td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>Restart Quickshell via <code>anidos-qs-watchdog</code></td></tr>
+            <tr><td><kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Exit Hyprland session</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="up-links">
+        <a class="up-link" href="https://github.com/andreumassanet/impasto#keys" target="_blank" rel="noopener"><span>Impasto</span> Upstream keys</a>
+        <a class="up-link" href="https://wiki.hypr.land/" target="_blank" rel="noopener"><span>Hyprland</span> Dispatcher docs</a>
+      </div>
+    </section>
+
+    <!-- 5. First-party apps -->
+    <section class="docs-sec" id="apps" data-keywords="apps native qt quick store photos camera notes calendar clock calculator weather task manager settings atrium ai">
+      <h2>First-party apps</h2>
+      <p>Atrium ships twelve native Qt&nbsp;Quick applications designed to match your active material and light/dark theme. Any built-in app can be hidden/removed from Settings or the launcher if you prefer an alternative.</p>
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>App</th><th>Highlights</th></tr></thead>
+          <tbody>
+            <tr><td>Atrium AI</td><td>Local-first chat, voice I/O, chat history, screenshot prompts, tool calls &amp; on-screen annotation.</td></tr>
+            <tr><td>Store</td><td>Unified Pacman, AUR, and Flatpak front-end — also embedded in the Dynamic Island (<kbd>Super</kbd>+<kbd>I</kbd>).</td></tr>
+            <tr><td>App Manager</td><td>Manages LAM (Linux), WAM (Windows), MAM (Android), and DAM (macOS) apps and runtimes in one view.</td></tr>
+            <tr><td>Photos</td><td>Fast thumbnail viewer for images, videos (MKV audio/subtitle tracks), GIFs, crop/rotate/draw editor &amp; fullscreen.</td></tr>
+            <tr><td>Camera</td><td>Fast launch webcam capture with live effects and filters.</td></tr>
+            <tr><td>Notes &amp; Tasks</td><td>Markdown editing, task checklists, and exact-time reminders integrated with Atrium AI.</td></tr>
+            <tr><td>Calendar</td><td>Month view mirrored inside the expanded Dynamic Island.</td></tr>
+            <tr><td>Clock</td><td>Alarms (with custom ringtones), timers, and stopwatch.</td></tr>
+            <tr><td>Calculator</td><td>Balanced desktop layout for quick math.</td></tr>
+            <tr><td>Weather</td><td>Forecast view and Island status integration.</td></tr>
+            <tr><td>Task Manager</td><td>Process inspection, memory monitoring, and force-kill controls.</td></tr>
+            <tr><td>Settings</td><td>Searchable hub for presets, materials, displays, wallpapers, icon packs, audio DSP, keys, and updates.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6. Compatibility runtimes -->
+    <section class="docs-sec" id="runtimes" data-keywords="lam wam mam dam wine proton cachyos waydroid google play darling tiny11 qemu kvm virtio flatpak appimage aur pacman">
+      <h2>Compatibility runtimes (LAM / WAM / MAM / DAM)</h2>
+      <p>Atrium unifies four application platforms behind the App Manager and <code>anid-*</code> CLI wrappers:</p>
+
+      <div class="docs-grid2">
+        <div class="docs-card">
+          <span class="docs-card__tag">LAM · Stable</span>
+          <b>Linux (<code>anid-lam</code>)</b>
+          <p>Handles Pacman, AUR, Flatpak, and AppImages. Installed AppImages are automatically integrated into the launcher and tagged with their App Manager source.</p>
+        </div>
+        <div class="docs-card">
+          <span class="docs-card__tag">WAM · Experimental VM</span>
+          <b>Windows (<code>anid-wam</code>)</b>
+          <p>Uses Wine Staging and Proton-CachyOS for installers/games, plus an optional headless Tiny11 GPU-accelerated KVM/QEMU VM (<code>atrium-tiny11-vm</code>) with VirtIO-GPU Venus.</p>
+        </div>
+        <div class="docs-card">
+          <span class="docs-card__tag">MAM · Beta</span>
+          <b>Android (<code>anid-mam</code>)</b>
+          <p>Wraps Waydroid with optional GAPPS / Google Play support so Android apps run as native windows. GAPPS initialization runs automatically once online.</p>
+        </div>
+        <div class="docs-card">
+          <span class="docs-card__tag">DAM · Experimental</span>
+          <b>macOS (<code>anid-dam</code>)</b>
+          <p>Darling-based runtime for CLI tools and compatible macOS binaries, managed alongside your other apps.</p>
+        </div>
+      </div>
+
+      <div class="up-links">
+        <a class="up-link" href="https://wiki.archlinux.org/title/Pacman" target="_blank" rel="noopener"><span>Arch Wiki</span> Pacman</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Arch_User_Repository" target="_blank" rel="noopener"><span>Arch Wiki</span> AUR</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Flatpak" target="_blank" rel="noopener"><span>Arch Wiki</span> Flatpak</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Wine" target="_blank" rel="noopener"><span>Arch Wiki</span> Wine</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Waydroid" target="_blank" rel="noopener"><span>Arch Wiki</span> Waydroid</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/QEMU" target="_blank" rel="noopener"><span>Arch Wiki</span> QEMU</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/KVM" target="_blank" rel="noopener"><span>Arch Wiki</span> KVM</a>
+        <a class="up-link" href="https://github.com/DarlingHQ/darling" target="_blank" rel="noopener"><span>GitHub</span> Darling</a>
+      </div>
+    </section>
+
+    <!-- 7. AI, audio, themes -->
+    <section class="docs-sec" id="ai" data-keywords="ai models bonsai nanbeige moonshine kokoro zonos3 audio jamesdsp pipewire wallpapers webpaper html zip icon packs">
+      <h2>Atrium AI, audio &amp; personalization</h2>
+      <h3>Local-first AI models</h3>
+      <ul>
+        <li><b>LLM options</b>: <b>Ternary Bonsai 2 4B</b> or <b>Nanbeige4.3 3B</b> (chosen during onboarding, or bring your own API key).</li>
+        <li><b>Speech-to-text</b>: <b>Moonshine</b> streaming ASR.</li>
+        <li><b>Text-to-speech</b>: <b>Kokoro</b> or <b>ZONOS3</b> voices.</li>
+        <li><b>Tool calling</b>: Can open apps, add Notes &amp; Tasks reminders, trigger Camera captures, search/install packages, change Settings, and annotate screen regions.</li>
+        <li><b>Game Mode</b> (<code>anidos-game-mode</code>, <kbd>Super</kbd>+<kbd>G</kbd>): Automatically offloads any loaded local AI model to free RAM/VRAM while keeping desktop animations responsive.</li>
+      </ul>
+
+      <h3>Headless audio DSP</h3>
+      <p>System-wide equalization, crossfeed, and impulse responses run via a lightweight headless <code>libjamesdsp</code> engine layered over PipeWire — controlled straight from <b>Settings → Audio</b>, with no separate JamesDSP GUI app running in the background. Presets live in <code>os/configs/jamesdsp/</code>.</p>
+
+      <h3>Wallpapers &amp; icon packs</h3>
+      <ul>
+        <li><b>Live &amp; web wallpapers</b> (<code>atrium-webpaper</code>): Supports static images, looping videos, interactive HTML pages, and Wallpaper Engine-format <code>.zip</code> packs.</li>
+        <li><b>Icon packs</b> (<code>atrium-iconpacks</code>): Browse and install custom icon themes from Settings; default Atrium icons ship separate dark and light glyphs.</li>
+      </ul>
+
+      <div class="up-links">
+        <a class="up-link" href="https://wiki.archlinux.org/title/PipeWire" target="_blank" rel="noopener"><span>Arch Wiki</span> PipeWire</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Bluetooth" target="_blank" rel="noopener"><span>Arch Wiki</span> Bluetooth</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/NetworkManager" target="_blank" rel="noopener"><span>Arch Wiki</span> NetworkManager</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Fcitx5" target="_blank" rel="noopener"><span>Arch Wiki</span> Input methods (Fcitx5)</a>
+      </div>
+    </section>
+
+    <!-- 8. System & snapshots -->
+    <section class="docs-sec" id="system" data-keywords="system updates pacman snapshots btrfs snapper limine rollback paths config state services watchdog">
+      <h2>System, snapshots &amp; key paths</h2>
+      <p>Because Atrium OS is Arch/CachyOS-based, standard package management and Btrfs snapshot rollback work as documented in the Arch Wiki. Snapshots appear directly inside the <b>Limine</b> boot menu via <code>limine-snapper-restore</code> so you can recover from a bad update in seconds.</p>
+
+      <div class="codeblock">
+        <div class="codeblock__bar"><span>Common maintenance commands</span><button type="button" class="codeblock__copy">Copy</button></div>
+        <pre><code># Full system update (official repos + AUR helper)
+sudo pacman -Syu
+
+# List Btrfs snapshots
+sudo snapper list
+
+# Check shell &amp; deferred-installer services
+systemctl status anidos-deferred-apps.service
+journalctl -u anidos-deferred-apps.service -n 50
+
+# Restart the Quickshell desktop cleanly
+pkill -x quickshell; setsid -f ~/.local/bin/anidos-qs-watchdog >/dev/null 2>&1</code></pre>
+      </div>
+
+      <h3>Important filesystem paths</h3>
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>Path</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>~/.config/quickshell/</code></td><td>Live QML shell source, Dynamic Island, apps, and theme singletons.</td></tr>
+            <tr><td><code>~/.config/hypr/</code></td><td>Hyprland Lua entry point (<code>hyprland.lua</code>) and modules (<code>modules/*.lua</code>).</td></tr>
+            <tr><td><code>~/.local/state/quickshell/keys.tsv</code></td><td>Per-profile keyboard binding overrides written by Settings → Keys.</td></tr>
+            <tr><td><code>/etc/anid/</code></td><td>Installer session config and system-level Atrium definitions.</td></tr>
+            <tr><td><code>/var/lib/atrium/deferred-apps.list</code></td><td>Queue of optional packages downloaded automatically once online.</td></tr>
+            <tr><td><code>/etc/NetworkManager/dispatcher.d/90-atrium-deferred-install</code></td><td>Triggers <code>/usr/lib/anid/anidos-deferred-apps</code> on Wi-Fi/network connect.</td></tr>
+            <tr><td><code>os/packages/pacman.txt</code> &amp; <code>aur.txt</code></td><td>Reference package manifests in the GitHub repository.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="up-links">
+        <a class="up-link" href="https://wiki.archlinux.org/title/Btrfs" target="_blank" rel="noopener"><span>Arch Wiki</span> Btrfs</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Snapper" target="_blank" rel="noopener"><span>Arch Wiki</span> Snapper</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Limine" target="_blank" rel="noopener"><span>Arch Wiki</span> Limine</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Systemd" target="_blank" rel="noopener"><span>Arch Wiki</span> systemd</a>
+        <a class="up-link" href="https://wiki.archlinux.org/title/Polkit" target="_blank" rel="noopener"><span>Arch Wiki</span> Polkit</a>
+      </div>
+    </section>
+
+    <!-- 9. Troubleshooting -->
+    <section class="docs-sec" id="troubleshooting" data-keywords="troubleshooting fix crash safe mode db.lck lock pacman deferred apps audio waydroid vm reset keys">
+      <h2>Troubleshooting</h2>
+      <ul>
+        <li><b>Shell froze or crashed</b>: Press <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>R</kbd> to restart Quickshell via <code>anidos-qs-watchdog</code>. If you need a TTY, press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F3</kbd> and inspect logs with <code>journalctl --user -n 80</code>.</li>
+        <li><b>Deferred apps haven't downloaded yet</b>: Verify you're online and run <code>sudo /usr/lib/anid/anidos-deferred-apps</code> manually, or check <code>/var/lib/atrium/deferred-apps.list</code>.</li>
+        <li><b><code>unable to lock database</code> in Pacman / Store</b>: Make sure no background <code>pacman</code> or <code>anidos-deferred-apps</code> process is running before removing a stale lock — see <a href="https://wiki.archlinux.org/title/Pacman#Troubleshooting" target="_blank" rel="noopener">Arch Wiki: Pacman Troubleshooting</a>.</li>
+        <li><b>Bad keybind or missing shortcut</b>: Remove or edit the entry in <code>~/.local/state/quickshell/keys.tsv</code> and reload Hyprland (<code>hyprctl reload</code>) to fall back to defaults from <code>modules/keybinds.lua</code>.</li>
+        <li><b>Waydroid / Play Store issues</b>: Confirm Waydroid container status (<code>sudo waydroid status</code>) and review the <a href="https://wiki.archlinux.org/title/Waydroid#Troubleshooting" target="_blank" rel="noopener">Arch Wiki: Waydroid</a> guide.</li>
+        <li><b>Tiny11 / Windows VM issues</b>: Ensure CPU virtualization (VT-x / AMD-V) is enabled in BIOS/UEFI and <code>/dev/kvm</code> exists — see <a href="https://wiki.archlinux.org/title/KVM" target="_blank" rel="noopener">Arch Wiki: KVM</a>.</li>
+      </ul>
+
+      <div class="callout callout--warn">
+        <b>Found a bug in v0.1?</b>
+        <p>Open an issue with logs and hardware details on <a href="https://github.com/sadaanis/atrium-os/issues" target="_blank" rel="noopener">github.com/sadaanis/atrium-os/issues</a>.</p>
+      </div>
+    </section>
+
+    <!-- 10. Upstream Docs Index -->
+    <section class="docs-sec" id="upstream" data-keywords="upstream index links arch wiki impasto hyprland quickshell cachyos darling">
+      <h2>Upstream documentation index</h2>
+      <p>Instead of duplicating canonical documentation that already stays up to date upstream, bookmark these guides:</p>
+      <div class="docs-table-wrap">
+        <table class="docs-table">
+          <thead><tr><th>Source</th><th>Topics covered upstream</th></tr></thead>
+          <tbody>
+            <tr><td><a href="https://github.com/andreumassanet/impasto#readme" target="_blank" rel="noopener">Impasto README ↗</a></td><td><a href="https://github.com/andreumassanet/impasto#the-island" target="_blank" rel="noopener">Island</a>, <a href="https://github.com/andreumassanet/impasto#the-bar" target="_blank" rel="noopener">Bar</a>, <a href="https://github.com/andreumassanet/impasto#the-desktop" target="_blank" rel="noopener">Desktop</a>, <a href="https://github.com/andreumassanet/impasto#liquid-glass" target="_blank" rel="noopener">Liquid glass</a>, <a href="https://github.com/andreumassanet/impasto#lock-and-login" target="_blank" rel="noopener">Lock &amp; login</a>, <a href="https://github.com/andreumassanet/impasto#keys" target="_blank" rel="noopener">Keys</a>, <a href="https://github.com/andreumassanet/impasto#installation" target="_blank" rel="noopener">Setup</a></td></tr>
+            <tr><td><a href="https://wiki.archlinux.org/" target="_blank" rel="noopener">Arch Wiki ↗</a></td><td><a href="https://wiki.archlinux.org/title/Installation_guide" target="_blank" rel="noopener">Install</a>, <a href="https://wiki.archlinux.org/title/Pacman" target="_blank" rel="noopener">Pacman</a>, <a href="https://wiki.archlinux.org/title/Arch_User_Repository" target="_blank" rel="noopener">AUR</a>, <a href="https://wiki.archlinux.org/title/Btrfs" target="_blank" rel="noopener">Btrfs</a>, <a href="https://wiki.archlinux.org/title/Snapper" target="_blank" rel="noopener">Snapper</a>, <a href="https://wiki.archlinux.org/title/Limine" target="_blank" rel="noopener">Limine</a>, <a href="https://wiki.archlinux.org/title/PipeWire" target="_blank" rel="noopener">PipeWire</a>, <a href="https://wiki.archlinux.org/title/NetworkManager" target="_blank" rel="noopener">NetworkManager</a>, <a href="https://wiki.archlinux.org/title/Bluetooth" target="_blank" rel="noopener">Bluetooth</a>, <a href="https://wiki.archlinux.org/title/Waydroid" target="_blank" rel="noopener">Waydroid</a>, <a href="https://wiki.archlinux.org/title/Wine" target="_blank" rel="noopener">Wine</a>, <a href="https://wiki.archlinux.org/title/KVM" target="_blank" rel="noopener">KVM</a>, <a href="https://wiki.archlinux.org/title/QEMU" target="_blank" rel="noopener">QEMU</a></td></tr>
+            <tr><td><a href="https://wiki.hypr.land/" target="_blank" rel="noopener">Hyprland Wiki ↗</a></td><td>Monitors, rules, animations, input, Lua/dispatcher API, troubleshooting</td></tr>
+            <tr><td><a href="https://quickshell.org/" target="_blank" rel="noopener">Quickshell ↗</a></td><td>Qt&nbsp;6 / QML Wayland shell framework documentation</td></tr>
+            <tr><td><a href="https://wiki.cachyos.org/" target="_blank" rel="noopener">CachyOS Wiki ↗</a></td><td>Optimized kernels, repositories, gaming &amp; Proton-CachyOS guidance</td></tr>
+            <tr><td><a href="https://github.com/DarlingHQ/darling" target="_blank" rel="noopener">Darling ↗</a></td><td>macOS compatibility layer used by DAM</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="foot" style="padding:28px 0 0;margin-top:20px">
+      <p>Built on <a href="https://github.com/andreumassanet/impasto" target="_blank" rel="noopener">Impasto</a> (GPL-3.0), <a href="https://hypr.land" target="_blank" rel="noopener">Hyprland</a>, <a href="https://quickshell.org" target="_blank" rel="noopener">Quickshell</a>, and <a href="https://cachyos.org" target="_blank" rel="noopener">CachyOS</a>/Arch.</p>
+      <p class="foot__small"><a href="../">← Back to Atrium OS</a> · <a href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener">GitHub</a></p>
+    </footer>
+  </main>
+</div>
+
+<script src="../assets/js/docs.js?v=22" defer></script>
+</body>
+</html>
