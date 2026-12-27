@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=13">
+<link rel="stylesheet" href="assets/css/style.css?v=14">
 </head>
 <body>
 
@@ -196,46 +196,118 @@
 </div>
 <div class="island-scrim" id="islScrim"></div>
 
-<!-- ───────── Hero ───────── -->
+<!-- ───────── Hero (studio editorial + live draggable OS viewport) ───────── -->
 <header class="hero" id="top" data-section="Atrium" data-icon="assistant" data-blurb="A desktop with superpowers.">
-  <div class="hero__wall" aria-hidden="true"></div>
-  <canvas class="hero__fx" id="heroFx" aria-hidden="true"></canvas>
-  <div class="hero__grid" aria-hidden="true"></div>
-  <div class="hero__glow" id="heroGlow" aria-hidden="true"></div>
-  <div class="hero__veil" aria-hidden="true"></div>
+  <div class="hero__ambient" aria-hidden="true"></div>
   <div class="wrap hero__inner">
-    <button class="hero__prism reveal" id="heroPrism" type="button" aria-label="Pulse Atrium logo">
-      <span class="hero__ring" aria-hidden="true"></span>
-      <span class="hero__ripple" id="heroRipple" aria-hidden="true"></span>
-      <svg class="hero__logo" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".28"/></svg>
-    </button>
-    <h1 class="reveal">A desktop with<br><span class="grad grad--alive">superpowers.</span></h1>
-    <p class="lede reveal">Atrium OS wraps Linux in a Dynamic Island, liquid-glass materials and a local-first AI&nbsp;assistant — with one place to run Linux, Windows, Android and macOS&nbsp;apps.</p>
-
-    <div class="cta reveal">
-      <a class="btn btn--primary" href="#download">Download v0.1 ISO <svg><use href="#i-arrow"/></svg></a>
-      <a class="btn" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> Source on GitHub</a>
+    <div class="hero__lockup reveal">
+      <div class="hero__mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="22" height="22"><polygon points="32,8 56,52 8,52" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linejoin="round"/><polygon points="32,23 43,43 21,43" fill="currentColor" fill-opacity=".22"/></svg>
+        <span>Atrium OS</span>
+      </div>
+      <h1>A desktop with<br><span class="hero__accent">superpowers.</span></h1>
+      <p class="lede">Arch Linux and Hyprland shaped around a living Dynamic Island, optical glass, and local-first AI.</p>
+      <div class="cta">
+        <a class="btn btn--mono" href="#download">Download v0.1 <svg><use href="#i-arrow"/></svg></a>
+        <a class="btn btn--ghost" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> View source</a>
+      </div>
+      <div class="hero__spec">x86_64 <span>·</span> 4.46 GiB <span>·</span> UEFI <span>·</span> GPL-3.0</div>
     </div>
 
-    <!-- Mixed: real interactive command bar + superpower trigger strip -->
-    <div class="cmd reveal" id="heroCmd" role="region" aria-label="Try Atrium OS superpowers">
-      <div class="cmd__powers" id="heroPowers" role="group" aria-label="Quick superpowers">
-        <button class="power" type="button" data-color="56,189,248" data-act="launcher"><svg><use href="#i-layers"/></svg> Dynamic Island</button>
-        <button class="power" type="button" data-color="192,132,252" data-act="liquid"><svg><use href="#i-image"/></svg> Liquid Glass</button>
-        <button class="power" type="button" data-color="129,140,248" data-act="ai"><svg><use href="#i-bolt"/></svg> Local AI</button>
-        <button class="power" type="button" data-color="48,209,88" data-act="preset"><svg><use href="#i-terminal"/></svg> Switch Preset</button>
-        <button class="power" type="button" data-color="251,146,60" data-act="theme"><svg><use href="#i-sun"/></svg> Light / Dark</button>
+    <!-- Tactile, live hero desktop viewport -->
+    <div class="hstage reveal" id="hStage" role="region" aria-label="Interactive Atrium OS desktop showcase">
+      <div class="hdesk" id="hDesk" data-layout="float" data-mat="glass">
+        <div class="hdesk__wall hdesk__wall--dark" aria-hidden="true"></div>
+        <div class="hdesk__wall hdesk__wall--light" aria-hidden="true"></div>
+
+        <!-- Viewport Dynamic Island -->
+        <button class="hdesk__island" id="hIsland" type="button" aria-label="Toggle desktop island preview">
+          <span class="hi-dots"><i class="on"></i><i></i><i></i><i></i></span>
+          <b id="hClock">09:41</b>
+          <span class="hi-state" id="hState">WS 1</span>
+        </button>
+
+        <!-- macOS-style minimal dock (shown in macOS layout) -->
+        <div class="hdesk__dock" aria-hidden="true">
+          <img src="assets/img/icons/dark/atrium-assistant.svg" data-icon="assistant" alt="">
+          <img src="assets/img/icons/dark/atrium-store.svg" data-icon="store" alt="">
+          <img src="assets/img/icons/dark/atrium-photos.svg" data-icon="photos" alt="">
+          <img src="assets/img/icons/dark/atrium-notes.svg" data-icon="notes" alt="">
+          <img src="assets/img/icons/dark/atrium-settings.svg" data-icon="settings" alt="">
+        </div>
+
+        <!-- Draggable Window 1: Terminal / Shell -->
+        <article class="hwin hwin--term" id="hwTerm" data-x="7" data-y="18" style="left:7%;top:18%;width:45%;height:56%">
+          <header class="hwin__bar" data-drag="hwTerm">
+            <span class="hwin__dots"><i></i><i></i><i></i></span>
+            <span class="hwin__title">Terminal — atrium</span>
+            <span class="hwin__badge">zsh</span>
+          </header>
+          <div class="hwin__body hterm">
+            <p><span class="p">~</span> <span class="c">atrium status</span></p>
+            <p class="o">shell      Quickshell · Qt 6.12</p>
+            <p class="o">compositor Hyprland 0.57 (Lua)</p>
+            <p class="o">audio      libjamesdsp headless</p>
+            <p class="o">memory     1.42 GiB idle</p>
+            <p class="o">snapshots  Btrfs + Limine ready</p>
+            <p><span class="p">~</span> <span class="c">_</span><span class="hcur"></span></p>
+          </div>
+        </article>
+
+        <!-- Draggable Window 2: Notes / Quick Action -->
+        <article class="hwin hwin--note" id="hwNote" data-x="48" data-y="26" style="left:48%;top:26%;width:44%;height:52%">
+          <header class="hwin__bar" data-drag="hwNote">
+            <span class="hwin__dots"><i></i><i></i><i></i></span>
+            <span class="hwin__title">Atrium AI</span>
+            <span class="hwin__badge">local</span>
+          </header>
+          <div class="hwin__body hnote">
+            <div class="hn-msg hn-msg--u">Tile these windows and dim the lights.</div>
+            <div class="hn-msg hn-msg--a">Done. Tiling layout active, night warmth set to 4200K.</div>
+            <div class="hn-meta">
+              <button type="button" class="hn-pill" data-hact="tile">Tile now</button>
+              <button type="button" class="hn-pill" data-hact="ai">Open live AI →</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Bottom subtle OS toolbar -->
+        <div class="hdesk__bar" role="toolbar" aria-label="Hero desktop controls">
+          <div class="hbar__group">
+            <button type="button" class="hbar__btn is-on" data-hlayout="float">Float</button>
+            <button type="button" class="hbar__btn" data-hlayout="tile">Tile</button>
+            <button type="button" class="hbar__btn" data-hlayout="dock">Dock</button>
+          </div>
+          <span class="hbar__sep" aria-hidden="true"></span>
+          <div class="hbar__group">
+            <button type="button" class="hbar__btn" id="hMatBtn">Liquid Glass</button>
+            <button type="button" class="hbar__btn" id="hThemeBtn">Light</button>
+          </div>
+          <span class="hbar__sep" aria-hidden="true"></span>
+          <button type="button" class="hbar__cmd" id="hCmdOpen" aria-label="Open command palette">
+            <svg><use href="#i-search"/></svg>
+            <span>Command</span>
+            <kbd>⌘K</kbd>
+          </button>
+        </div>
+
+        <!-- Inline command palette overlay (hidden until invoked) -->
+        <div class="hpal" id="hPal" hidden>
+          <div class="hpal__box" role="dialog" aria-label="Atrium OS commands">
+            <div class="hpal__bar">
+              <svg><use href="#i-search"/></svg>
+              <input id="cmdInput" type="text" placeholder="Run a command…" autocomplete="off" spellcheck="false" aria-label="Filter Atrium OS commands">
+              <button type="button" class="hpal__esc" id="hPalClose">esc</button>
+            </div>
+            <ul class="cmd__list" id="cmdList" role="listbox" aria-label="Quick OS actions"></ul>
+            <div class="cmd__foot">
+              <span id="cmdStatus">↑↓ navigate · ↵ run</span>
+              <span class="cmd__ver">v0.1</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="cmd__bar">
-        <svg class="cmd__ico"><use href="#i-search"/></svg>
-        <input id="cmdInput" type="text" placeholder="Run a superpower…  try “hyprland”, “mute”, “ai”, or “iso”" autocomplete="off" spellcheck="false" aria-label="Filter Atrium OS commands">
-        <kbd>↑↓</kbd><kbd>↵</kbd>
-      </div>
-      <ul class="cmd__list" id="cmdList" role="listbox" aria-label="Quick OS actions"></ul>
-      <div class="cmd__foot">
-        <span id="cmdStatus">Click a superpower or press Enter — runs live on this page.</span>
-        <span class="cmd__ver">Atrium OS v0.1</span>
-      </div>
+      <p class="hstage__hint">Drag the windows, switch Float / Tile / Dock, or press <code>⌘K</code>.</p>
     </div>
   </div>
 </header>
@@ -499,6 +571,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=13" defer></script>
+<script src="assets/js/main.js?v=14" defer></script>
 </body>
 </html>

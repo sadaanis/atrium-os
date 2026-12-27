@@ -742,203 +742,148 @@ Style:
   // stagger children of revealed grids
   $$(".grid3,.grid4,.bento,.appgrid,.mats,.stack").forEach(g => [...g.children].forEach(k => { k.classList.add("reveal"); rio.observe(k); }));
 
-  /* ───────────── Hero (mixed: prism + aurora + sparse mesh + live OS command bar) ───────────── */
-  const hero = $("#top"), heroPrism = $("#heroPrism"), heroRipple = $("#heroRipple"), heroCanvas = $("#heroFx");
+  /* ───────────── Studio hero desktop (scroll settle, draggable windows, layout/material controls, inline ⌘K) ───────────── */
+  const hDesk = $("#hDesk"), hClock = $("#hClock"), hState = $("#hState"), hIsland = $("#hIsland");
+  const hMatBtn = $("#hMatBtn"), hThemeBtn = $("#hThemeBtn"), hPal = $("#hPal"), hCmdOpen = $("#hCmdOpen"), hPalClose = $("#hPalClose");
   const cmdInput = $("#cmdInput"), cmdList = $("#cmdList"), cmdStatus = $("#cmdStatus");
-  const heroWall = $(".hero__wall");
-  const setStatus = (msg) => { if (cmdStatus) cmdStatus.textContent = msg; };
+  let renderCmds = null;
 
-  if (hero) {
-    let px = 0.5, py = 0.34, tx = 0.5, ty = 0.34, heroRaf = 0;
-    const setHeroVars = () => {
-      px += (tx - px) * 0.12;
-      py += (ty - py) * 0.12;
-      hero.style.setProperty("--hx", (px * 100).toFixed(2) + "%");
-      hero.style.setProperty("--hy", (py * 100).toFixed(2) + "%");
-      if (heroPrism) {
-        heroPrism.style.setProperty("--ry", ((px - 0.5) * 24).toFixed(2) + "deg");
-        heroPrism.style.setProperty("--rx", ((0.5 - py) * 20).toFixed(2) + "deg");
+  if (hDesk) {
+    const syncHClock = () => { if (hClock) hClock.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); };
+    syncHClock(); setInterval(syncHClock, 15000);
+    const syncHThemeBtn = () => { if (hThemeBtn) hThemeBtn.textContent = root.dataset.theme === "light" ? "Dark" : "Light"; };
+    syncHThemeBtn();
+
+    if (!reduceMotion) {
+      let hTick = false;
+      const updateTilt = () => {
+        const p = Math.min(1, Math.max(0, scrollY / 380));
+        hDesk.style.setProperty("--tilt", ((1 - p) * 5.2).toFixed(2) + "deg");
+        hDesk.style.setProperty("--hsc", (0.98 + p * 0.02).toFixed(3));
+        hTick = false;
+      };
+      updateTilt();
+      addEventListener("scroll", () => { if (!hTick) { hTick = true; requestAnimationFrame(updateTilt); } }, { passive: true });
+    } else {
+      hDesk.style.setProperty("--tilt", "0deg");
+      hDesk.style.setProperty("--hsc", "1");
+    }
+
+    const setHLayout = (layout) => {
+      hDesk.dataset.layout = layout;
+      $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === layout));
+      if (hState) hState.textContent = layout === "tile" ? "TILE" : layout === "dock" ? "DOCK" : "WS 1";
+      if (layout === "float") {
+        const t = $("#hwTerm"), n = $("#hwNote");
+        if (t) { t.style.left = "7%"; t.style.top = "18%"; t.style.width = "45%"; t.style.height = "56%"; }
+        if (n) { n.style.left = "48%"; n.style.top = "26%"; n.style.width = "44%"; n.style.height = "52%"; }
       }
-      if (Math.abs(tx - px) > 0.001 || Math.abs(ty - py) > 0.001) heroRaf = requestAnimationFrame(setHeroVars);
-      else heroRaf = 0;
     };
-    hero.addEventListener("pointermove", e => {
-      const r = hero.getBoundingClientRect();
-      tx = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
-      ty = Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height)));
-      if (!heroRaf && !reduceMotion) heroRaf = requestAnimationFrame(setHeroVars);
-    });
-    hero.addEventListener("pointerleave", () => {
-      tx = 0.5; ty = 0.34;
-      if (!heroRaf && !reduceMotion) heroRaf = requestAnimationFrame(setHeroVars);
+    $$("[data-hlayout]").forEach(b => b.addEventListener("click", () => setHLayout(b.dataset.hlayout)));
+
+    hMatBtn?.addEventListener("click", () => {
+      const liquid = hDesk.dataset.mat === "liquid";
+      hDesk.dataset.mat = liquid ? "glass" : "liquid";
+      hMatBtn.classList.toggle("is-on", !liquid);
+      hMatBtn.textContent = liquid ? "Liquid Glass" : "Frosted Glass";
     });
 
-    const PULSE_COLORS = ["56,189,248", "129,140,248", "192,132,252", "48,209,88", "251,146,60"];
-    let pulseIdx = 0;
-    heroPrism?.addEventListener("click", () => {
-      if (heroRipple) { heroRipple.classList.remove("pop"); void heroRipple.offsetWidth; heroRipple.classList.add("pop"); }
-      pulseIdx = (pulseIdx + 1) % PULSE_COLORS.length;
-      hero.style.setProperty("--pcolor", PULSE_COLORS[pulseIdx]);
-      showToast({ name: "Atrium OS v0.1", icon: "assistant", blurb: "A desktop with superpowers." });
-      setStatus("✦ Accent light shifted — try the commands below.");
+    hThemeBtn?.addEventListener("click", () => {
+      const next = root.dataset.theme === "light" ? "dark" : "light";
+      setTheme(next);
+      syncHThemeBtn();
     });
 
-    // Subtle scroll parallax for the real wallpaper backdrop
-    if (heroWall && !reduceMotion) {
-      let wyTick = false;
-      addEventListener("scroll", () => {
-        if (wyTick) return; wyTick = true;
-        requestAnimationFrame(() => {
-          heroWall.style.setProperty("--wy", Math.min(84, scrollY * 0.14).toFixed(1) + "px");
-          wyTick = false;
-        });
-      }, { passive: true });
-    }
+    let wsIdx = 1;
+    hIsland?.addEventListener("click", () => {
+      wsIdx = (wsIdx % 4) + 1;
+      $$(".hi-dots i", hIsland).forEach((d, k) => d.classList.toggle("on", k === wsIdx - 1));
+      if (hState) hState.textContent = `WS ${wsIdx}`;
+    });
 
-    // Restrained ambient constellation reacting gently to pointer
-    if (heroCanvas && !reduceMotion) {
-      const ctx = heroCanvas.getContext("2d");
-      let w = 0, h = 0, dpr = Math.min(2, devicePixelRatio || 1), pts = [], heroVisible = true;
-      const resizeHeroFx = () => {
-        const r = hero.getBoundingClientRect();
-        w = r.width; h = r.height;
-        heroCanvas.width = Math.max(1, Math.floor(w * dpr));
-        heroCanvas.height = Math.max(1, Math.floor(h * dpr));
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const count = Math.min(24, Math.max(12, Math.floor(w / 58)));
-        pts = Array.from({ length: count }, () => ({
-          x: Math.random() * w, y: Math.random() * h,
-          vx: (Math.random() - 0.5) * 0.24, vy: (Math.random() - 0.5) * 0.24,
-          r: 1.1 + Math.random() * 1.3
-        }));
-      };
-      resizeHeroFx();
-      addEventListener("resize", resizeHeroFx);
-      new IntersectionObserver(([e]) => { heroVisible = e.isIntersecting; }).observe(hero);
+    const bringFront = (el) => { $$(".hwin", hDesk).forEach(w => w.classList.toggle("is-front", w === el)); };
+    $$(".hwin", hDesk).forEach(win => win.addEventListener("pointerdown", () => bringFront(win)));
+    $("#hwNote")?.classList.add("is-front");
 
-      const drawFx = () => {
-        if (heroVisible) {
-          ctx.clearRect(0, 0, w, h);
-          const rgb = getComputedStyle(hero).getPropertyValue("--pcolor").trim() || "56,189,248";
-          const mx = px * w, my = py * h;
-          for (let i = 0; i < pts.length; i++) {
-            const p = pts[i];
-            p.x += p.vx; p.y += p.vy;
-            if (p.x < 0 || p.x > w) p.vx *= -1;
-            if (p.y < 0 || p.y > h) p.vy *= -1;
-            const dx = mx - p.x, dy = my - p.y, md = Math.hypot(dx, dy);
-            if (md < 170 && md > 1) { p.x += (dx / md) * 0.16; p.y += (dy / md) * 0.16; }
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(${rgb},${md < 190 ? 0.55 : 0.22})`;
-            ctx.fill();
-            for (let j = i + 1; j < pts.length; j++) {
-              const q = pts[j], d = Math.hypot(p.x - q.x, p.y - q.y);
-              if (d < 120) {
-                ctx.beginPath();
-                ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
-                ctx.strokeStyle = `rgba(${rgb},${((1 - d / 120) * 0.13).toFixed(3)})`;
-                ctx.lineWidth = 1;
-                ctx.stroke();
-              }
-            }
-          }
-        }
-        requestAnimationFrame(drawFx);
-      };
-      requestAnimationFrame(drawFx);
-    }
+    $$("[data-drag]", hDesk).forEach(handle => {
+      let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, target = null, deskRect = null, winRect = null;
+      handle.addEventListener("pointerdown", e => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        target = $("#" + handle.dataset.drag);
+        if (!target) return;
+        if (hDesk.dataset.layout === "tile") setHLayout("float");
+        bringFront(target);
+        deskRect = hDesk.getBoundingClientRect();
+        winRect = target.getBoundingClientRect();
+        ox = winRect.left - deskRect.left;
+        oy = winRect.top - deskRect.top;
+        sx = e.clientX; sy = e.clientY;
+        dragging = true;
+        target.classList.add("is-dragging");
+        handle.setPointerCapture?.(e.pointerId);
+      });
+      handle.addEventListener("pointermove", e => {
+        if (!dragging || !target) return;
+        const nx = Math.max(8, Math.min(deskRect.width - winRect.width - 8, ox + (e.clientX - sx)));
+        const ny = Math.max(48, Math.min(deskRect.height - winRect.height - 62, oy + (e.clientY - sy)));
+        target.style.left = ((nx / deskRect.width) * 100).toFixed(2) + "%";
+        target.style.top = ((ny / deskRect.height) * 100).toFixed(2) + "%";
+      });
+      const stop = () => { if (!dragging) return; dragging = false; target?.classList.remove("is-dragging"); };
+      handle.addEventListener("pointerup", stop);
+      handle.addEventListener("pointercancel", stop);
+    });
+
+    $$("[data-hact]").forEach(btn => btn.addEventListener("click", () => {
+      if (btn.dataset.hact === "tile") setHLayout(hDesk.dataset.layout === "tile" ? "float" : "tile");
+      else if (btn.dataset.hact === "ai") {
+        $("#ai")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+        setTimeout(() => $("#aiInput")?.focus({ preventScroll: true }), 420);
+      }
+    }));
+
+    new MutationObserver(syncHThemeBtn).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
   }
 
-  // Real interactive command bar + superpower strip
-  if (cmdInput && cmdList) {
-    const cyclePreset = () => {
-      const i = PRESETS.indexOf(mock?.dataset.preset || "signature");
-      const next = PRESETS[(i + 1) % PRESETS.length];
-      setSeg("preset", next, true);
-      $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
-      setStatus(`✓ Switched desktop preset to ${next}`);
-    };
-    const QUICK_MAP = {
-      launcher: () => { openPanel("launcher"); setStatus("✓ Opened Dynamic Island launcher"); },
-      liquid: () => { setSeg("material", "liquid", true); $("#materials")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setStatus("✓ Enabled Liquid Glass surface"); },
-      ai: () => { $("#ai")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setTimeout(() => $("#aiInput")?.focus({ preventScroll: true }), 420); setStatus("✓ Opened live Atrium AI chat"); },
-      preset: cyclePreset,
-      theme: () => { const next = root.dataset.theme === "light" ? "dark" : "light"; setTheme(next); setStatus(`✓ Switched to ${next} mode`); showToast({ name: "Appearance", icon: "settings", blurb: `Switched to ${next} mode.` }); }
-    };
+  const openHPal = () => {
+    if (!hPal) return;
+    hPal.hidden = false;
+    setTimeout(() => cmdInput?.focus({ preventScroll: true }), 20);
+    renderCmds?.();
+  };
+  const closeHPal = () => { if (hPal) hPal.hidden = true; };
+  hCmdOpen?.addEventListener("click", openHPal);
+  hPalClose?.addEventListener("click", closeHPal);
+  hPal?.addEventListener("click", e => { if (e.target === hPal) closeHPal(); });
+  addEventListener("keydown", e => { if (e.key === "Escape" && hPal && !hPal.hidden) closeHPal(); });
 
+  if (cmdInput && cmdList) {
+    const setStatus = (msg) => { if (cmdStatus) cmdStatus.textContent = msg; };
     const ACTIONS = [
-      {
-        label: () => root.dataset.theme === "light" ? "Switch to Dark mode" : "Switch to Light mode",
-        hint: "Appearance", icon: "i-sun", keys: "theme dark light appearance mode",
-        color: "251,146,60", run: QUICK_MAP.theme
-      },
-      {
-        label: "Switch desktop to Hyprland Classic",
-        hint: "Preset", icon: "i-terminal", keys: "hyprland tiling preset desktop bar",
-        color: "48,209,88",
-        run: () => { setSeg("preset", "hyprland", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setStatus("✓ Applied Hyprland Classic preset"); }
-      },
-      {
-        label: "Switch desktop to macOS",
-        hint: "Preset", icon: "i-layers", keys: "macos dock notch preset desktop",
-        color: "56,189,248",
-        run: () => { setSeg("preset", "macos", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setStatus("✓ Applied macOS preset"); }
-      },
-      {
-        label: "Switch desktop to Windows",
-        hint: "Preset", icon: "i-layers", keys: "windows taskbar preset desktop",
-        color: "56,189,248",
-        run: () => { setSeg("preset", "windows", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setStatus("✓ Applied Windows preset"); }
-      },
-      {
-        label: "Enable Liquid Glass surface",
-        hint: "Material", icon: "i-image", keys: "liquid glass material blur refraction",
-        color: "192,132,252", run: QUICK_MAP.liquid
-      },
-      {
-        label: "Ask Atrium AI",
-        hint: "Live chat", icon: "i-bolt", keys: "ai assistant chat sadaanbot ask",
-        color: "129,140,248", run: QUICK_MAP.ai
-      },
-      {
-        label: "Open Dynamic Island launcher",
-        hint: "Ctrl K", icon: "i-search", keys: "island launcher menu super control",
-        color: "56,189,248", run: QUICK_MAP.launcher
-      },
-      {
-        label: () => isMuted ? "Unmute Dynamic Island audio" : "Mute Dynamic Island audio",
-        hint: "Media", icon: "i-vol", keys: "music audio mute unmute sound all caps playlist",
-        color: "129,140,248",
-        run: () => { setMuted(!isMuted); setStatus(isMuted ? "✓ Audio muted" : "✓ Audio unmuted"); }
-      },
-      {
-        label: "Download Atrium OS v0.1 ISO",
-        hint: "4.46 GiB", icon: "i-arrow", keys: "download iso v0.1 install image r2",
-        color: "48,209,88",
-        run: () => { $("#download")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setStatus("✓ Jumped to Atrium OS v0.1 ISO download"); }
-      },
-      {
-        label: "Switch to Atrium TVOS",
-        hint: "Placeholder", icon: "i-layers", keys: "tvos tv living room switch",
-        color: "192,132,252", run: () => { location.href = "tvos/"; }
-      }
+      { label: () => root.dataset.theme === "light" ? "Switch to Dark mode" : "Switch to Light mode", hint: "Appearance", icon: "i-sun", keys: "theme dark light appearance mode",
+        run: () => { const next = root.dataset.theme === "light" ? "dark" : "light"; setTheme(next); closeHPal(); showToast({ name: "Appearance", icon: "settings", blurb: `Switched to ${next} mode.` }); } },
+      { label: "Tile hero windows (Hyprland split)", hint: "Hero", icon: "i-terminal", keys: "tile split hyprland layout snap",
+        run: () => { if (hDesk) hDesk.dataset.layout = "tile"; $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "tile")); if (hState) hState.textContent = "TILE"; closeHPal(); } },
+      { label: "Switch desktop to macOS", hint: "Preset", icon: "i-layers", keys: "macos dock notch preset desktop",
+        run: () => { closeHPal(); setSeg("preset", "macos", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
+      { label: "Switch desktop to Windows", hint: "Preset", icon: "i-layers", keys: "windows taskbar preset desktop",
+        run: () => { closeHPal(); setSeg("preset", "windows", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
+      { label: "Enable Liquid Glass surface", hint: "Material", icon: "i-image", keys: "liquid glass material blur refraction",
+        run: () => { if (hDesk) hDesk.dataset.mat = "liquid"; if (hMatBtn) { hMatBtn.classList.add("is-on"); hMatBtn.textContent = "Frosted Glass"; } setSeg("material", "liquid", true); closeHPal(); } },
+      { label: "Ask Atrium AI", hint: "Live chat", icon: "i-bolt", keys: "ai assistant chat ask",
+        run: () => { closeHPal(); $("#ai")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setTimeout(() => $("#aiInput")?.focus({ preventScroll: true }), 420); } },
+      { label: "Open top Dynamic Island launcher", hint: "Menu", icon: "i-search", keys: "island launcher menu super control",
+        run: () => { closeHPal(); openPanel("launcher"); } },
+      { label: () => isMuted ? "Unmute Dynamic Island audio" : "Mute Dynamic Island audio", hint: "Media", icon: "i-vol", keys: "music audio mute unmute sound playlist",
+        run: () => { setMuted(!isMuted); setStatus(isMuted ? "Audio muted" : "Audio unmuted"); } },
+      { label: "Download Atrium OS v0.1 ISO", hint: "4.46 GiB", icon: "i-arrow", keys: "download iso v0.1 install image r2",
+        run: () => { closeHPal(); $("#download")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
+      { label: "Switch to Atrium TVOS", hint: "TVOS", icon: "i-layers", keys: "tvos tv living room switch",
+        run: () => { location.href = "tvos/"; } }
     ];
 
-    $$("#heroPowers .power").forEach(btn => {
-      const c = btn.dataset.color || "56,189,248";
-      btn.style.setProperty("--pc", c);
-      btn.addEventListener("pointerenter", () => { hero?.style.setProperty("--pcolor", c); btn.classList.add("is-lit"); });
-      btn.addEventListener("pointerleave", () => btn.classList.remove("is-lit"));
-      btn.addEventListener("click", () => {
-        hero?.style.setProperty("--pcolor", c);
-        QUICK_MAP[btn.dataset.act]?.();
-        renderCmds();
-      });
-    });
-
     let filtered = ACTIONS.slice(), sel = 0;
-    const renderCmds = () => {
+    renderCmds = () => {
       const q = cmdInput.value.trim().toLowerCase();
       filtered = ACTIONS.filter(a => {
         const lbl = typeof a.label === "function" ? a.label() : a.label;
@@ -946,11 +891,8 @@ Style:
       });
       if (sel >= filtered.length) sel = Math.max(0, filtered.length - 1);
       cmdList.innerHTML = "";
-      if (!filtered.length) {
-        cmdList.innerHTML = `<li class="cmd__empty">No matching superpower for “${q.replace(/[<>&]/g, "")}”</li>`;
-        return;
-      }
-      filtered.slice(0, 5).forEach((a, idx) => {
+      if (!filtered.length) { cmdList.innerHTML = `<li class="cmd__empty">No match for “${q.replace(/[<>&]/g, "")}”</li>`; return; }
+      filtered.slice(0, 6).forEach((a, idx) => {
         const li = document.createElement("li");
         const b = document.createElement("button");
         b.type = "button";
@@ -959,11 +901,7 @@ Style:
         b.setAttribute("aria-selected", idx === sel);
         const lbl = typeof a.label === "function" ? a.label() : a.label;
         b.innerHTML = `<svg><use href="#${a.icon}"/></svg><span>${lbl}</span><small>${a.hint}</small>`;
-        b.addEventListener("pointerenter", () => {
-          sel = idx;
-          if (a.color) hero?.style.setProperty("--pcolor", a.color);
-          $$(".cmd__item", cmdList).forEach((el, k) => el.classList.toggle("is-sel", k === sel));
-        });
+        b.addEventListener("pointerenter", () => { sel = idx; $$(".cmd__item", cmdList).forEach((el, k) => el.classList.toggle("is-sel", k === sel)); });
         b.addEventListener("click", () => { a.run(); renderCmds(); });
         li.appendChild(b);
         cmdList.appendChild(li);
@@ -971,7 +909,7 @@ Style:
     };
     cmdInput.addEventListener("input", () => { sel = 0; renderCmds(); });
     cmdInput.addEventListener("keydown", e => {
-      const shown = Math.min(5, filtered.length);
+      const shown = Math.min(6, filtered.length);
       if (e.key === "ArrowDown" && shown) { e.preventDefault(); sel = (sel + 1) % shown; renderCmds(); }
       else if (e.key === "ArrowUp" && shown) { e.preventDefault(); sel = (sel - 1 + shown) % shown; renderCmds(); }
       else if (e.key === "Enter" && filtered[sel]) { e.preventDefault(); filtered[sel].run(); renderCmds(); }
