@@ -115,6 +115,7 @@ code{font:500 .86em var(--mono);padding:.12em .4em;border-radius:6px;background:
 .panel-close{margin-left:auto;width:28px;height:28px;border-radius:50%;font-size:20px;line-height:1;color:#9aa3b2;background:rgba(255,255,255,.06)}
 .panel-close:hover{background:rgba(255,255,255,.14);color:#fff}
 .pane{display:none;flex:1;min-height:0;animation:paneIn .35s var(--ease)}
+.pane[data-pane=music]:not(.is-active){display:flex;position:absolute;inset:0;opacity:0;pointer-events:none;z-index:-1}
 .pane.is-active{display:flex;flex-direction:column;gap:12px}
 @keyframes paneIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 

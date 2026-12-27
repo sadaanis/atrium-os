@@ -239,7 +239,7 @@
     }
   ];
   let trackIdx = 0;
-  let isPlaying = true, isMuted = true, secPos = 42, activeSrc = "yt";
+  let isPlaying = true, isMuted = true, userPaused = false, secPos = 0, activeSrc = "yt";
   let ytPlayer = null, ytReady = false, ytPlaying = false;
   const curTrack = () => PLAYLIST[trackIdx];
   const nextTrack = () => PLAYLIST[(trackIdx + 1) % PLAYLIST.length];
@@ -313,6 +313,7 @@
       } catch {}
     }
     isPlaying = autoPlay;
+    userPaused = !autoPlay;
     syncMusicUi();
   }
 
@@ -326,6 +327,7 @@
 
   function togglePlay() {
     isPlaying = !isPlaying;
+    userPaused = !isPlaying;
     if (ytReady && ytPlayer && activeSrc === "yt") {
       try {
         if (isMuted) ytPlayer.mute();
@@ -335,7 +337,7 @@
     syncMusicUi();
   }
 
-  // Official YouTube IFrame API (muted by default, 5-track loop)
+  // Official YouTube IFrame API (autoplays muted by default, 5-track loop)
   window.onYouTubeIframeAPIReady = () => {
     if (!$("#ytPlayer")) return;
     ytPlayer = new YT.Player("ytPlayer", {
@@ -344,7 +346,7 @@
       videoId: curTrack().ytId,
       host: "https://www.youtube-nocookie.com",
       playerVars: {
-        autoplay: 0,
+        autoplay: 1,
         mute: 1,
         rel: 0,
         modestbranding: 1,
@@ -354,7 +356,12 @@
       events: {
         onReady: () => {
           ytReady = true;
-          try { ytPlayer.mute(); } catch {}
+          try {
+            const ifr = ytPlayer.getIframe?.();
+            if (ifr) ifr.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture");
+            ytPlayer.mute();
+            if (!userPaused) ytPlayer.playVideo();
+          } catch {}
         },
         onStateChange: ev => {
           if (!window.YT) return;
@@ -371,6 +378,7 @@
           } else if (ev.data === YT.PlayerState.PAUSED) {
             ytPlaying = false;
             isPlaying = false;
+            userPaused = true;
             syncMusicUi();
           } else if (ev.data === YT.PlayerState.ENDED) {
             ytPlaying = false;
@@ -385,6 +393,13 @@
       }
     });
   };
+  // Fallback nudge for browsers that block even muted autoplay until first interaction
+  const nudgeAutoplay = () => {
+    if (ytReady && !ytPlaying && !userPaused && activeSrc === "yt") {
+      try { if (isMuted) ytPlayer.mute(); ytPlayer.playVideo(); } catch {}
+    }
+  };
+  ["pointerdown", "keydown"].forEach(ev => addEventListener(ev, nudgeAutoplay, { once: true, passive: true }));
   const ytScript = document.createElement("script");
   ytScript.src = "https://www.youtube.com/iframe_api";
   ytScript.async = true;
@@ -415,6 +430,7 @@
       secPos = 0;
       if (ytReady && ytPlayer && activeSrc === "yt") try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch {}
       isPlaying = true;
+      userPaused = false;
       syncMusicUi();
     } else {
       loadTrack(trackIdx - 1, true);
