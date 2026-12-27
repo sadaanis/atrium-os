@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=3">
+<link rel="stylesheet" href="assets/css/style.css?v=4">
 </head>
 <body>
 
@@ -36,6 +36,7 @@
     <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7zM17 5h2.5v14H17z" fill="currentColor"/></symbol>
     <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5L9 12l10 7zM4.5 5H7v14H4.5z" fill="currentColor"/></symbol>
     <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.5 9.5l5 5M21.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z" fill="currentColor"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
@@ -61,6 +62,44 @@
         <span class="isl-media__spec" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       </div>
       <svg class="isl-ring" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="11" class="isl-ring__bg"/><circle cx="14" cy="14" r="11" class="isl-ring__fg" id="islRing"/></svg>
+    </div>
+  </div>
+
+  <div class="island__layer island__summary" id="islSummary" aria-label="Dynamic Island overview">
+    <div class="sum-dock" id="sumDock">
+      <button class="sum-launch" id="sumLaunch" type="button" title="Open Launcher" aria-label="Open Launcher">
+        <svg viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="3" width="7" height="7" rx="2" fill="currentColor"/><rect x="14" y="3" width="7" height="7" rx="2" fill="currentColor"/><rect x="3" y="14" width="7" height="7" rx="2" fill="currentColor"/><rect x="14" y="14" width="7" height="7" rx="2" fill="currentColor"/></svg>
+      </button>
+      <span class="sum-sep" aria-hidden="true"></span>
+      <a href="#desktop" title="Desktop Presets"><img src="assets/img/icons/dark/atrium-settings.svg" alt="Desktop" width="24" height="24"></a>
+      <a href="#ai" title="Atrium AI"><img src="assets/img/icons/dark/atrium-assistant.svg" alt="AI" width="24" height="24"></a>
+      <a href="#run" title="App Managers"><img src="assets/img/icons/dark/atrium-appmanager.svg" alt="Apps" width="24" height="24"></a>
+      <a href="#apps" title="Photos"><img src="assets/img/icons/dark/atrium-photos.svg" alt="Photos" width="24" height="24"></a>
+      <a href="#materials" title="Camera"><img src="assets/img/icons/dark/atrium-camera.svg" alt="Camera" width="24" height="24"></a>
+      <a href="#get" title="Store"><img src="assets/img/icons/dark/atrium-store.svg" alt="Store" width="24" height="24"></a>
+    </div>
+
+    <div class="sum-main">
+      <button class="sum-clock" id="sumClock" type="button" title="Open full panel">
+        <b id="sumTime">--:--</b>
+        <span id="sumDate">--- --</span>
+      </button>
+      <div class="sum-media">
+        <img class="sum-media__art" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="" width="38" height="38">
+        <div class="sum-media__meta">
+          <b>All Caps</b>
+          <span>Madvillain · MF DOOM</span>
+          <div class="sum-media__bar"><i id="sumFill"></i></div>
+        </div>
+        <button class="sum-btn" id="sumPlay" type="button" aria-label="Play or pause"><svg><use href="#i-pause"/></svg></button>
+        <button class="sum-btn is-muted" id="sumMute" type="button" aria-label="Mute or unmute" title="Muted by default — click to unmute"><svg><use href="#i-mute"/></svg></button>
+      </div>
+    </div>
+
+    <div class="sum-chips">
+      <button class="sum-chip" type="button" data-open-tab="controls"><svg><use href="#i-sun"/></svg> Controls</button>
+      <button class="sum-chip" type="button" data-open-tab="music"><svg><use href="#i-wave"/></svg> Full player</button>
+      <button class="sum-chip" type="button" data-open-tab="notifs"><svg><use href="#i-bell"/></svg> 3 updates</button>
     </div>
   </div>
 
@@ -104,7 +143,7 @@
             <b class="mc__title">All Caps</b>
             <span class="mc__artist">Madvillain, Madlib, MF DOOM</span>
           </div>
-          <span class="mc__state" id="npStatus">Playing</span>
+          <span class="mc__state" id="npStatus">Playing · Muted</span>
         </div>
 
         <div class="mc__prog" role="presentation"><i id="npFill"></i></div>
@@ -114,22 +153,31 @@
           <div class="mc__btns">
             <button id="npRestart" type="button" aria-label="Previous / Restart" title="Restart"><svg><use href="#i-prev"/></svg></button>
             <button class="mc__play" id="npPlay" type="button" aria-label="Play or pause"><svg><use href="#i-pause"/></svg></button>
-            <button id="npNext" type="button" aria-label="Open on Spotify" title="Open on Spotify"><svg><use href="#i-next"/></svg></button>
+            <button id="npMute" class="mc__mute is-muted" type="button" aria-label="Mute or unmute" title="Muted by default — click to unmute"><svg><use href="#i-mute"/></svg></button>
+            <button id="npNext" type="button" aria-label="Open on YouTube" title="Open on YouTube"><svg><use href="#i-next"/></svg></button>
           </div>
           <span class="mc__time" id="npDur">2:11</span>
         </div>
       </div>
 
-      <!-- Official Spotify Embed (no audio hosted on this server) -->
-      <div class="mc__spotify">
-        <div id="spotify-embed-slot">
+      <!-- Full-track official embed: YouTube primary (Stones Throw) + Audiomack fallback -->
+      <div class="mc__srcbar">
+        <span class="mc__srclabel">Full track source:</span>
+        <button type="button" class="mc__src is-active" data-src="yt">YouTube</button>
+        <button type="button" class="mc__src" data-src="am">Audiomack</button>
+      </div>
+      <div class="mc__embed">
+        <div id="ytSlot" class="mc__frame">
+          <div id="ytPlayer"></div>
+        </div>
+        <div id="amSlot" class="mc__frame" hidden>
           <iframe
-            id="spotifyIframe"
-            title="Spotify player: All Caps by Madvillain, MF DOOM"
-            style="border-radius:12px;border:0;display:block;width:100%;height:80px"
-            src="https://open.spotify.com/embed/track/21O0XXPEWPtePt5RMY93Ob?utm_source=generator&amp;theme=0"
-            allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-            loading="lazy"></iframe>
+            id="amIframe"
+            title="Audiomack player: All Caps by Madvillain, MF DOOM"
+            style="border:0;width:100%;height:112px;display:block;border-radius:12px"
+            scrolling="no"
+            data-src="https://audiomack.com/embed/madvillain/song/all-caps?background=1"
+            allow="autoplay; encrypted-media"></iframe>
         </div>
       </div>
     </div>
@@ -391,6 +439,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=3" defer></script>
+<script src="assets/js/main.js?v=4" defer></script>
 </body>
 </html>

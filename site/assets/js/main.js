@@ -43,11 +43,12 @@
   const dotsEl = $("#islDots"), gridEl = $("#islGrid"), timeEl = $("#islTime");
   const vw = () => Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
   const SIZES = {
-    idle:  () => ({ w: Math.min(360, vw() - 24), h: 44,  r: 22 }),
-    toast: () => ({ w: Math.min(410, vw() - 24), h: 60,  r: 30 }),
-    open:  () => ({ w: Math.min(580, vw() - 24), h: 372, r: 30 })
+    idle:    () => ({ w: Math.min(360, vw() - 24), h: 44,  r: 22 }),
+    summary: () => ({ w: Math.min(496, vw() - 24), h: 174, r: 28 }),
+    toast:   () => ({ w: Math.min(410, vw() - 24), h: 60,  r: 30 }),
+    open:    () => ({ w: Math.min(580, vw() - 24), h: 442, r: 30 })
   };
-  let mode = "idle", active = 0, toastTimer = 0, lastToast = 0;
+  let mode = "idle", active = 0, toastTimer = 0, lastToast = 0, hoverOpenTimer = 0, hoverCloseTimer = 0;
   const visited = new Set([0]);
 
   function applySize() {
@@ -56,6 +57,8 @@
     island.style.height = s.h + "px";
     island.style.borderRadius = s.r + "px";
     island.style.setProperty("--iw", s.w + "px");
+    if (mode === "summary") { island.style.setProperty("--sw", s.w + "px"); island.style.setProperty("--sh", s.h + "px"); }
+    else { const sm = SIZES.summary(); island.style.setProperty("--sw", sm.w + "px"); island.style.setProperty("--sh", sm.h + "px"); }
     if (mode === "open") { island.style.setProperty("--pw", s.w + "px"); island.style.setProperty("--ph", s.h + "px"); }
     else { const o = SIZES.open(); island.style.setProperty("--pw", o.w + "px"); island.style.setProperty("--ph", o.h + "px"); }
   }
@@ -128,16 +131,45 @@
   };
   addEventListener("scroll", onScroll, { passive: true }); onScroll();
 
-  // clock
-  const tick = () => { timeEl.textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); };
+  // clock (resting pill + hover summary overview)
+  const sumTime = $("#sumTime"), sumDate = $("#sumDate");
+  const tick = () => {
+    const now = new Date();
+    const hm = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    timeEl.textContent = hm;
+    if (sumTime) sumTime.textContent = hm;
+    if (sumDate) sumDate.textContent = now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  };
   tick(); setInterval(tick, 15000);
 
-  // open / close
-  const openPanel = (tab) => { clearTimeout(toastTimer); setMode("open"); if (tab) selectTab(tab); setTimeout(() => $("#islSearch")?.focus({ preventScroll: true }), 420); };
+  // open / close / hover overview (mirrors real Atrium IslandSummary.qml)
+  const openPanel = (tab) => { clearTimeout(toastTimer); clearTimeout(hoverOpenTimer); clearTimeout(hoverCloseTimer); setMode("open"); if (tab) selectTab(tab); setTimeout(() => { if (tab === "launcher") $("#islSearch")?.focus({ preventScroll: true }); }, 380); };
   const closePanel = () => setMode("idle");
   timeEl.addEventListener("click", () => mode === "open" ? closePanel() : openPanel("launcher"));
+  $("#sumLaunch")?.addEventListener("click", () => openPanel("launcher"));
+  $("#sumClock")?.addEventListener("click", () => openPanel("controls"));
+  $$("[data-open-tab]").forEach(btn => btn.addEventListener("click", () => openPanel(btn.dataset.openTab)));
+  $$("#sumDock a").forEach(a => a.addEventListener("click", () => setMode("idle")));
   $("#islClose").addEventListener("click", closePanel);
   scrim.addEventListener("click", closePanel);
+
+  island.addEventListener("pointerenter", () => {
+    clearTimeout(hoverCloseTimer);
+    if (mode === "idle" || mode === "toast") {
+      clearTimeout(hoverOpenTimer);
+      hoverOpenTimer = setTimeout(() => {
+        if (mode === "idle" || mode === "toast") setMode("summary");
+      }, 110);
+    }
+  });
+  island.addEventListener("pointerleave", () => {
+    clearTimeout(hoverOpenTimer);
+    if (mode === "summary") {
+      hoverCloseTimer = setTimeout(() => {
+        if (mode === "summary") setMode("idle");
+      }, 180);
+    }
+  });
   addEventListener("keydown", e => {
     const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName);
     if ((e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) { e.preventDefault(); mode === "open" ? closePanel() : openPanel("launcher"); }
@@ -160,102 +192,150 @@
   $$("[data-toggle]").forEach(b => b.addEventListener("click", () => b.classList.toggle("is-on")));
   $("#themeTile").addEventListener("click", () => setTheme(root.dataset.theme === "light" ? "dark" : "light"));
   $$(".ctl-slider input").forEach(r => { const f = () => r.style.setProperty("--v", r.value + "%"); r.addEventListener("input", f); f(); });
-  // music — real Atrium MediaCard + official Spotify Embed (track 21O0XXPEWPtePt5RMY93Ob: All Caps) + hover Island to pause
-  const SPOTIFY_URI = "spotify:track:21O0XXPEWPtePt5RMY93Ob";
+  // music — real Atrium MediaCard + Hover Summary + full-track YouTube (Stones Throw) / Audiomack fallback, MUTED BY DEFAULT
+  const YT_ID = "gSJeHDlhYls"; // Official Stones Throw Records: Madvillain - All Caps
   const TRACK_ART = "https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47";
   const TRACK_DUR = 131; // 2:11
-  let userPaused = false, hoverPaused = false, secPos = 42, spotifyReady = false, spotifyCtrl = null, spotifyPlaying = false;
-  const playBtn = $("#npPlay"), fill = $("#npFill");
+  let isPlaying = true, isMuted = true, secPos = 42, activeSrc = "yt";
+  let ytPlayer = null, ytReady = false, ytPlaying = false;
+
+  const playBtn = $("#npPlay"), sumPlay = $("#sumPlay");
+  const muteBtn = $("#npMute"), sumMute = $("#sumMute");
+  const fill = $("#npFill"), sumFill = $("#sumFill");
   const islNp = $("#islNp"), npCur = $("#npCur"), npDur = $("#npDur"), npStatus = $("#npStatus");
-  const isPlaying = () => !userPaused && !hoverPaused;
   const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
   function syncMusicUi() {
-    const active = isPlaying();
-    islNp?.classList.toggle("paused", !active);
-    if (playBtn) $("use", playBtn).setAttribute("href", active ? "#i-pause" : "#i-play");
+    const pct = ((secPos / TRACK_DUR) * 100).toFixed(2) + "%";
+    islNp?.classList.toggle("paused", !isPlaying);
+    [playBtn, sumPlay].forEach(b => { if (b) $("use", b).setAttribute("href", isPlaying ? "#i-pause" : "#i-play"); });
+    [muteBtn, sumMute].forEach(b => {
+      if (!b) return;
+      b.classList.toggle("is-muted", isMuted);
+      b.title = isMuted ? "Muted — click to unmute" : "Sound on — click to mute";
+      $("use", b).setAttribute("href", isMuted ? "#i-mute" : "#i-vol");
+    });
     if (npStatus) {
-      npStatus.classList.toggle("paused", !active);
-      npStatus.textContent = userPaused ? "Paused" : (hoverPaused ? "Hover paused" : "Playing");
+      npStatus.classList.toggle("paused", !isPlaying);
+      npStatus.textContent = isPlaying ? (isMuted ? "Playing · Muted" : "Playing") : "Paused";
     }
-    if (fill) fill.style.setProperty("--p", ((secPos / TRACK_DUR) * 100).toFixed(2) + "%");
+    if (fill) fill.style.setProperty("--p", pct);
+    if (sumFill) sumFill.style.setProperty("--p", pct);
     if (npCur) npCur.textContent = fmtTime(secPos);
   }
 
-  // Upgrade the official Spotify iframe to the Spotify IFrame API controller so hover/transport controls talk to it directly
-  window.onSpotifyIframeApiReady = IFrameAPI => {
-    const slot = $("#spotify-embed-slot");
-    if (!slot) return;
-    IFrameAPI.createController(
-      slot,
-      { uri: SPOTIFY_URI, width: "100%", height: 80, theme: 0 },
-      ctrl => {
-        spotifyCtrl = ctrl;
-        spotifyReady = true;
-        ctrl.addListener("playback_update", e => {
-          const d = e && e.data;
-          if (!d) return;
-          spotifyPlaying = !d.isPaused;
-          if (d.duration > 0) {
-            const totalS = d.duration / 1000;
-            secPos = Math.min(totalS, (d.position || 0) / 1000);
-            if (npDur) npDur.textContent = fmtTime(totalS);
-            if (fill) fill.style.setProperty("--p", ((secPos / totalS) * 100).toFixed(2) + "%");
-            if (npCur) npCur.textContent = fmtTime(secPos);
-          }
-          islNp?.classList.toggle("paused", !isPlaying() && !spotifyPlaying);
-        });
-      }
-    );
-  };
-  const spScript = document.createElement("script");
-  spScript.src = "https://open.spotify.com/embed/iframe-api/v1";
-  spScript.async = true;
-  document.head.appendChild(spScript);
-
-  playBtn?.addEventListener("click", () => {
-    userPaused = !userPaused;
-    if (spotifyReady && spotifyCtrl) {
-      try { userPaused ? spotifyCtrl.pause() : spotifyCtrl.resume(); } catch {}
+  function setMuted(next) {
+    isMuted = next;
+    if (ytReady && ytPlayer) {
+      try { isMuted ? ytPlayer.mute() : ytPlayer.unMute(); } catch {}
     }
     syncMusicUi();
-  });
+  }
+
+  function togglePlay() {
+    isPlaying = !isPlaying;
+    if (ytReady && ytPlayer) {
+      try {
+        if (isMuted) ytPlayer.mute();
+        isPlaying ? ytPlayer.playVideo() : ytPlayer.pauseVideo();
+      } catch {}
+    }
+    syncMusicUi();
+  }
+
+  // Official YouTube IFrame API (muted by default, full track via Stones Throw)
+  window.onYouTubeIframeAPIReady = () => {
+    if (!$("#ytPlayer")) return;
+    ytPlayer = new YT.Player("ytPlayer", {
+      height: "112",
+      width: "100%",
+      videoId: YT_ID,
+      host: "https://www.youtube-nocookie.com",
+      playerVars: {
+        autoplay: 0,
+        mute: 1,
+        rel: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        origin: location.origin
+      },
+      events: {
+        onReady: () => {
+          ytReady = true;
+          try { ytPlayer.mute(); } catch {}
+        },
+        onStateChange: ev => {
+          if (!window.YT) return;
+          if (ev.data === YT.PlayerState.PLAYING) {
+            ytPlaying = true;
+            isPlaying = true;
+            if (isMuted) try { ytPlayer.mute(); } catch {}
+            const d = ytPlayer.getDuration?.() || 0;
+            if (d > 0 && npDur) npDur.textContent = fmtTime(d);
+            syncMusicUi();
+          } else if (ev.data === YT.PlayerState.PAUSED || ev.data === YT.PlayerState.ENDED) {
+            ytPlaying = false;
+            isPlaying = false;
+            syncMusicUi();
+          }
+        },
+        onError: () => {
+          // Automatically fall back to Audiomack if YouTube embed is blocked
+          switchSource("am");
+        }
+      }
+    });
+  };
+  const ytScript = document.createElement("script");
+  ytScript.src = "https://www.youtube.com/iframe_api";
+  ytScript.async = true;
+  document.head.appendChild(ytScript);
+
+  // Source switcher: YouTube (primary) <-> Audiomack (fallback)
+  function switchSource(src) {
+    activeSrc = src;
+    $$(".mc__src").forEach(b => b.classList.toggle("is-active", b.dataset.src === src));
+    const ytSlot = $("#ytSlot"), amSlot = $("#amSlot"), amIframe = $("#amIframe");
+    if (ytSlot) ytSlot.hidden = (src !== "yt");
+    if (amSlot) amSlot.hidden = (src !== "am");
+    if (src === "am") {
+      if (ytReady && ytPlayer) try { ytPlayer.pauseVideo(); } catch {}
+      if (amIframe && !amIframe.getAttribute("src")) amIframe.setAttribute("src", amIframe.dataset.src);
+    }
+  }
+  $$(".mc__src").forEach(b => b.addEventListener("click", () => switchSource(b.dataset.src)));
+
+  [playBtn, sumPlay].forEach(b => b?.addEventListener("click", togglePlay));
+  [muteBtn, sumMute].forEach(b => b?.addEventListener("click", () => setMuted(!isMuted)));
   $("#npRestart")?.addEventListener("click", () => {
     secPos = 0;
-    if (spotifyReady && spotifyCtrl) {
-      try { spotifyCtrl.seek(0); spotifyCtrl.resume(); } catch {}
-    }
-    userPaused = false;
+    if (ytReady && ytPlayer) try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch {}
+    isPlaying = true;
     syncMusicUi();
   });
   $("#npNext")?.addEventListener("click", () => {
-    window.open("https://open.spotify.com/track/21O0XXPEWPtePt5RMY93Ob", "_blank", "noopener");
-  });
-
-  // Hovering over the Dynamic Island pauses both the visualizer and official Spotify embed; resumes on leave
-  island.addEventListener("pointerenter", () => {
-    if (!userPaused) {
-      hoverPaused = true;
-      if (spotifyReady && spotifyCtrl && spotifyPlaying) {
-        try { spotifyCtrl.pause(); } catch {}
-      }
-      syncMusicUi();
-    }
-  });
-  island.addEventListener("pointerleave", () => {
-    if (hoverPaused) {
-      hoverPaused = false;
-      if (spotifyReady && spotifyCtrl && !userPaused) {
-        try { spotifyCtrl.resume(); } catch {}
-      }
-      syncMusicUi();
-    }
+    window.open(activeSrc === "am" ? "https://audiomack.com/madvillain/song/all-caps" : `https://www.youtube.com/watch?v=${YT_ID}`, "_blank", "noopener");
   });
 
   setInterval(() => {
-    if (!isPlaying() || (spotifyReady && spotifyPlaying)) return;
+    if (ytReady && ytPlaying && activeSrc === "yt") {
+      try {
+        const cur = ytPlayer.getCurrentTime?.() || 0;
+        const dur = ytPlayer.getDuration?.() || TRACK_DUR;
+        secPos = cur;
+        const pct = ((cur / Math.max(1, dur)) * 100).toFixed(2) + "%";
+        if (fill) fill.style.setProperty("--p", pct);
+        if (sumFill) sumFill.style.setProperty("--p", pct);
+        if (npCur) npCur.textContent = fmtTime(cur);
+        if (npDur && dur > 0) npDur.textContent = fmtTime(dur);
+        return;
+      } catch {}
+    }
+    if (!isPlaying) return;
     secPos = (secPos + 0.4) % TRACK_DUR;
-    if (fill) fill.style.setProperty("--p", ((secPos / TRACK_DUR) * 100).toFixed(2) + "%");
+    const pct = ((secPos / TRACK_DUR) * 100).toFixed(2) + "%";
+    if (fill) fill.style.setProperty("--p", pct);
+    if (sumFill) sumFill.style.setProperty("--p", pct);
     if (npCur) npCur.textContent = fmtTime(secPos);
   }, 400);
   syncMusicUi();
