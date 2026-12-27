@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Atrium OS — a desktop that feels alive</title>
+<meta name="description" content="Atrium OS is a Linux desktop built around the Dynamic Island: liquid-glass materials, a local-first AI assistant, and one place to run Linux, Windows, Android and macOS apps.">
+<meta name="theme-color" content="#07090d">
+<meta property="og:title" content="Atrium OS — a desktop that feels alive">
+<meta property="og:description" content="Dynamic Island. Liquid glass. Local-first AI. Run anything.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://atrium.sadaani.com/">
+<meta property="og:image" content="https://atrium.sadaani.com/assets/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="assets/img/wall-dark.webp" as="image">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<!-- ───────── SVG sprite ───────── -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="gLogo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/><stop offset=".55" stop-color="#818cf8"/><stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+    <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 0-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2 0-.4-.5-1.6.2-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.5" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="i-bt" viewBox="0 0 24 24"><path d="M6 7l12 10-6 5V2l6 5L6 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 4h4v16H7zM13 4h4v16h-4z" fill="currentColor"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7zM17 5h2.5v14H17z" fill="currentColor"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5L9 12l10 7zM4.5 5H7v14H4.5z" fill="currentColor"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z" fill="currentColor"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path d="M4 17l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2M7 7v10M11 4v16M15 8v8M19 10v4M22 12h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10l3 2-3 2M12 15h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<!-- ───────── Atrium Dynamic Island (site navigation) ───────── -->
+<div class="island" id="island" data-mode="idle" role="navigation" aria-label="Site navigation">
+  <div class="island__layer island__bar" id="islBar">
+    <div class="isl-dots" id="islDots" role="tablist" aria-label="Sections"></div>
+    <button class="isl-time" id="islTime" type="button" aria-label="Open Atrium menu">--:--</button>
+    <div class="isl-right">
+      <svg class="isl-ring" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="11" class="isl-ring__bg"/><circle cx="14" cy="14" r="11" class="isl-ring__fg" id="islRing"/></svg>
+      <svg class="isl-glyph" aria-hidden="true"><use href="#i-wifi"/></svg>
+      <svg class="isl-glyph" aria-hidden="true"><use href="#i-bolt"/></svg>
+    </div>
+  </div>
+
+  <div class="island__layer island__toast" id="islToast" aria-live="polite">
+    <img class="toast-ico" id="toastIco" alt="" width="30" height="30">
+    <div class="toast-text"><b id="toastTitle"></b><span id="toastBody"></span></div>
+  </div>
+
+  <div class="island__layer island__panel" id="islPanel">
+    <div class="panel-tabs" role="tablist">
+      <button class="ptab is-active" data-tab="launcher" role="tab">Launcher</button>
+      <button class="ptab" data-tab="controls" role="tab">Controls</button>
+      <button class="ptab" data-tab="music" role="tab">Music</button>
+      <button class="ptab" data-tab="notifs" role="tab">Notifications</button>
+      <button class="panel-close" id="islClose" aria-label="Close menu">&times;</button>
+    </div>
+
+    <div class="pane is-active" data-pane="launcher">
+      <label class="isl-search"><svg><use href="#i-search"/></svg><input id="islSearch" type="text" placeholder="Jump to…  (Ctrl K)" autocomplete="off" spellcheck="false"></label>
+      <div class="isl-grid" id="islGrid"></div>
+    </div>
+
+    <div class="pane" data-pane="controls">
+      <div class="ctl-row">
+        <button class="ctl-tile is-on" data-toggle><svg><use href="#i-wifi"/></svg><span>Wi-Fi</span></button>
+        <button class="ctl-tile is-on" data-toggle><svg><use href="#i-bt"/></svg><span>Bluetooth</span></button>
+        <button class="ctl-tile" data-toggle><svg><use href="#i-bell"/></svg><span>Focus</span></button>
+        <button class="ctl-tile" id="themeTile"><svg><use href="#i-moon"/></svg><span id="themeLabel">Dark</span></button>
+      </div>
+      <div class="ctl-slider"><svg><use href="#i-sun"/></svg><input type="range" min="0" max="100" value="72" aria-label="Brightness"></div>
+      <div class="ctl-slider"><svg><use href="#i-vol"/></svg><input type="range" min="0" max="100" value="48" aria-label="Volume"></div>
+      <p class="ctl-hint">The theme tile really does switch this page — just like Settings → Appearance on Atrium OS.</p>
+    </div>
+
+    <div class="pane" data-pane="music">
+      <div class="np">
+        <div class="np-art" aria-hidden="true"></div>
+        <div class="np-meta"><b>Atrium Ambient</b><span>Glass Hours · Side A</span>
+          <div class="np-bar"><i id="npFill"></i></div>
+          <div class="np-ctl">
+            <button aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
+            <button class="np-play" id="npPlay" aria-label="Play or pause"><svg><use href="#i-pause"/></svg></button>
+            <button aria-label="Next"><svg><use href="#i-next"/></svg></button>
+          </div>
+        </div>
+        <div class="np-eq" id="npEq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
+
+    <div class="pane" data-pane="notifs">
+      <ul class="notif-list">
+        <li><img src="assets/img/icons/dark/atrium-assistant.svg" alt=""><div><b>Atrium AI</b><span>Reminder set for 6:00 PM in Notes &amp; Tasks.</span></div><time>now</time></li>
+        <li><img src="assets/img/icons/dark/atrium-store.svg" alt=""><div><b>Store</b><span>Krita finished installing.</span></div><time>2m</time></li>
+        <li><img src="assets/img/icons/dark/atrium-calendar.svg" alt=""><div><b>Calendar</b><span>Design review starts in 15 minutes.</span></div><time>14m</time></li>
+      </ul>
+    </div>
+  </div>
+</div>
+<div class="island-scrim" id="islScrim"></div>
+
+<!-- ───────── Hero ───────── -->
+<header class="hero" id="top" data-section="Atrium" data-icon="assistant" data-blurb="A desktop that feels alive.">
+  <div class="hero__glow" aria-hidden="true"></div>
+  <div class="wrap hero__inner">
+    <a class="pill-link reveal" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener">
+      <span class="dot"></span> Early preview · follow along on GitHub <svg><use href="#i-arrow"/></svg>
+    </a>
+    <svg class="hero__logo reveal" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".25"/></svg>
+    <h1 class="reveal">A desktop that<br><span class="grad">feels alive.</span></h1>
+    <p class="lede reveal">Atrium OS wraps Linux in a Dynamic Island, liquid-glass materials and a local-first AI&nbsp;assistant — with one place to run Linux, Windows, Android and macOS&nbsp;apps.</p>
+    <div class="cta reveal">
+      <a class="btn btn--primary" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> View on GitHub</a>
+      <a class="btn" href="#desktop">Try the live desktop <svg><use href="#i-arrow"/></svg></a>
+    </div>
+  </div>
+</header>
+
+<!-- ───────── Live desktop ───────── -->
+<section class="sec" id="desktop" data-section="Desktop" data-icon="settings" data-blurb="Four presets, four materials — live.">
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">Desktop styles</span>
+      <h2>One OS. Pick your&nbsp;desktop.</h2>
+      <p>Switch presets, materials and theme right here. This is the same behaviour as Settings on Atrium&nbsp;OS.</p>
+    </div>
+
+    <div class="controls reveal" role="group" aria-label="Preview controls">
+      <div class="seg" data-group="preset" role="radiogroup" aria-label="Desktop preset">
+        <button class="is-active" data-val="signature" role="radio" aria-checked="true">Atrium Signature</button>
+        <button data-val="macos" role="radio" aria-checked="false">macOS</button>
+        <button data-val="windows" role="radio" aria-checked="false">Windows</button>
+        <button data-val="hyprland" role="radio" aria-checked="false">Hyprland Classic</button>
+      </div>
+      <div class="seg" data-group="material" role="radiogroup" aria-label="Material">
+        <button data-val="solid" role="radio" aria-checked="false">Solid</button>
+        <button class="is-active" data-val="glass" role="radio" aria-checked="true">Glass</button>
+        <button data-val="liquid" role="radio" aria-checked="false">Liquid</button>
+        <button data-val="clear" role="radio" aria-checked="false" title="Dock-only: removes the dock capsule, leaving just the icons">Transparent dock</button>
+      </div>
+      <div class="seg seg--sm" data-group="mode" role="radiogroup" aria-label="Theme">
+        <button class="is-active" data-val="dark" role="radio" aria-checked="true">Dark</button>
+        <button data-val="light" role="radio" aria-checked="false">Light</button>
+      </div>
+    </div>
+
+    <div class="stage reveal">
+      <div class="mock" id="mock" data-preset="signature" data-material="glass" data-mode="dark">
+        <div class="mock__wall mock__wall--dark"></div>
+        <div class="mock__wall mock__wall--light"></div>
+
+        <!-- Signature: island -->
+        <div class="m-island"><span class="m-dots"><i></i><i class="on"></i><i></i><i></i></span><b class="m-clock">9:41</b><span class="m-st"><i></i><i></i></span></div>
+        <!-- macOS: top bar with notch -->
+        <div class="m-top"><span class="m-apple"></span><span>Finder</span><span>File</span><span>Edit</span><span class="grow"></span><span class="m-notch"></span><span class="grow"></span><span>Wi-Fi</span><span class="m-clock">9:41</span></div>
+        <!-- Hyprland: thin bar -->
+        <div class="m-hypr"><span class="ws on">1</span><span class="ws">2</span><span class="ws">3</span><span class="ws">4</span><span class="grow"></span><b class="m-clock">Sun 09:41</b><span class="grow"></span><span>CPU 4%</span><span>RAM 1.4G</span><span>BAT 82%</span></div>
+
+        <!-- Windows -->
+        <div class="m-win w-photos"><div class="w-bar"><i></i><i></i><i></i><span>Photos</span></div>
+          <div class="w-body ph-grid"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div>
+        <div class="m-win w-ai"><div class="w-bar"><i></i><i></i><i></i><span>Atrium AI</span></div>
+          <div class="w-body chat"><p class="u">Open Spotify and play something chill</p><p class="a">Done — Spotify is playing in the background.</p><p class="u">Remind me to stretch at 6</p><p class="a">Added to Notes &amp; Tasks ✓</p></div></div>
+
+        <!-- Dock (macOS / Signature hover) -->
+        <div class="m-dock" id="mDock"></div>
+        <!-- Taskbar (Windows) -->
+        <div class="m-task"><span class="m-start"><i></i><i></i><i></i><i></i></span><div class="m-task__apps" id="mTask"></div><span class="grow"></span><b class="m-clock">9:41 AM</b></div>
+
+        <div class="mock__caption" id="mockCaption"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── Dynamic Island ───────── -->
+<section class="sec sec--dark" id="island-demo" data-section="Island" data-icon="clock" data-blurb="The heart of Atrium OS.">
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">Dynamic Island</span>
+      <h2>Everything lives in the&nbsp;Island.</h2>
+      <p>Your clock, workspaces, music, timers, AI and notifications share one living surface that morphs to fit what you're doing — and it's the navigation of this very website.</p>
+    </div>
+
+    <div class="demo reveal">
+      <div class="demo__screen">
+        <div class="demo-island" id="demoIsland"><div class="demo-island__in" id="demoIn"></div></div>
+        <div class="demo__hint">Tap a state below ↓</div>
+      </div>
+      <div class="chips" id="demoChips" role="tablist" aria-label="Island states">
+        <button class="chip is-active" data-state="idle">Resting</button>
+        <button class="chip" data-state="music">Now playing</button>
+        <button class="chip" data-state="timer">Timer</button>
+        <button class="chip" data-state="ai">Atrium AI</button>
+        <button class="chip" data-state="charge">Charging</button>
+        <button class="chip" data-state="notify">Notification</button>
+      </div>
+    </div>
+
+    <div class="grid3 reveal">
+      <article class="card"><svg class="card__ico"><use href="#i-layers"/></svg><h3>One surface</h3><p>Workspaces, clock, status and quick controls in a single glass capsule — no separate panels to hunt for.</p></article>
+      <article class="card"><svg class="card__ico"><use href="#i-wave"/></svg><h3>Alive, not noisy</h3><p>Springy morphs, calm resting state, and a notification toast that gets out of your way.</p></article>
+      <article class="card"><svg class="card__ico"><use href="#i-search"/></svg><h3>Launcher built in</h3><p>Every installed app, files, emoji and clipboard history are one keypress away from the Island.</p></article>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── Materials ───────── -->
+<section class="sec sec--materials" id="materials" data-section="Materials" data-icon="photos" data-blurb="Solid, Glass, Liquid — and invisible.">
+  <div class="materials__bg" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">Materials</span>
+      <h2>Glass that actually&nbsp;moves.</h2>
+      <p>Choose how every surface is made. Liquid reacts to light — move your pointer across the panels.</p>
+    </div>
+    <div class="mats reveal" id="mats">
+      <div class="mat mat--solid"><h3>Solid</h3><p>Pure black, zero blur. Maximum contrast and the lightest on your GPU.</p><span class="mat__tag">Classic</span></div>
+      <div class="mat mat--glass"><h3>Glass</h3><p>Tinted ground over a live blur of your wallpaper, with a lit edge.</p><span class="mat__tag">Default</span></div>
+      <div class="mat mat--liquid"><h3>Liquid</h3><p>Clear frosted glass with a specular highlight that follows the light.</p><span class="mat__tag">Refraction</span><i class="spec"></i></div>
+      <div class="mat mat--clear"><h3>Transparent</h3><p>Dock-only: the capsule disappears and just the icons float on your desktop.</p><span class="mat__tag">Dock</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── AI ───────── -->
+<section class="sec" id="ai" data-section="Atrium AI" data-icon="assistant" data-blurb="Local-first. Fast. Actually useful.">
+  <div class="wrap two">
+    <div class="two__text reveal">
+      <span class="eyebrow">Atrium AI</span>
+      <h2>An assistant that <span class="grad">does things.</span></h2>
+      <p>Ask it to open apps, set reminders, take a photo, install software or change a setting. It runs on small local models by default, so it's quick and private — with cloud models as an option.</p>
+      <ul class="ticks">
+        <li><svg><use href="#i-check"/></svg> Real tool calls — apps, Notes &amp; Tasks, Camera, Store, Settings</li>
+        <li><svg><use href="#i-check"/></svg> Voice in and out: Moonshine streaming ASR, Kokoro or ZONOS3 voices</li>
+        <li><svg><use href="#i-check"/></svg> Pick Ternary Bonsai 2&nbsp;4B or Nanbeige4.3&nbsp;3B — or bring a cloud key</li>
+        <li><svg><use href="#i-check"/></svg> Chat history, screenshots with prompts, and on-screen annotation</li>
+      </ul>
+    </div>
+    <div class="two__viz reveal">
+      <div class="aiwin">
+        <div class="aiwin__bar"><i></i><i></i><i></i><span>Atrium AI</span><em id="aiModel">Ternary Bonsai 2 · local</em></div>
+        <div class="aiwin__tabs" id="aiTabs">
+          <button class="is-active" data-s="0">Open apps</button><button data-s="1">Reminders</button><button data-s="2">Camera</button>
+        </div>
+        <div class="aiwin__chat" id="aiChat" aria-live="polite"></div>
+        <div class="aiwin__input"><svg><use href="#i-mic"/></svg><span>Ask anything…</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── Run anything ───────── -->
+<section class="sec sec--dark" id="run" data-section="Run anything" data-icon="appmanager" data-blurb="Linux, Windows, Android, macOS.">
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">App managers</span>
+      <h2>Double-click. It&nbsp;runs.</h2>
+      <p>Atrium treats every platform's apps as first-class. One App Manager, one Store, no terminal required.</p>
+    </div>
+    <div class="grid4 reveal">
+      <article class="run"><b class="run__k">LAM</b><h3>Linux</h3><p>AppImage, Flatpak, Pacman and AUR through the Atrium Store. AppImages are integrated into the launcher automatically.</p><span class="tag tag--ok">Stable</span></article>
+      <article class="run"><b class="run__k">WAM</b><h3>Windows</h3><p>Wine Staging + Proton-CachyOS for games and installers — plus an experimental headless Tiny11 VM with GPU acceleration.</p><span class="tag tag--warn">VM · Experimental</span></article>
+      <article class="run"><b class="run__k">MAM</b><h3>Android</h3><p>Waydroid with Google Play support, wrapped so Android apps open as normal windows.</p><span class="tag tag--warn">Beta</span></article>
+      <article class="run"><b class="run__k">DAM</b><h3>macOS</h3><p>Darling-based runtime for command-line and select macOS binaries, managed alongside everything else.</p><span class="tag tag--warn">Experimental</span></article>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── Apps ───────── -->
+<section class="sec" id="apps" data-section="Apps" data-icon="photos" data-blurb="First-party apps, built for the desktop.">
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">Built in</span>
+      <h2>Twelve apps, one&nbsp;style.</h2>
+      <p>Every first-party app is native Qt&nbsp;Quick, shares the same materials, and can be hidden or removed whenever you like.</p>
+    </div>
+    <div class="appgrid reveal" id="appGrid"></div>
+  </div>
+</section>
+
+<!-- ───────── Customize ───────── -->
+<section class="sec sec--dark" id="customize" data-section="Customize" data-icon="settings" data-blurb="Make it yours.">
+  <div class="wrap">
+    <div class="sec__head reveal">
+      <span class="eyebrow">Personalise</span>
+      <h2>Yours, down to the&nbsp;pixel.</h2>
+    </div>
+    <div class="bento reveal">
+      <article class="bn bn--wide"><svg class="card__ico"><use href="#i-image"/></svg><h3>Live wallpapers</h3><p>Images, videos, HTML pages and Wallpaper&nbsp;Engine-format <code>.zip</code> packs — fully interactive, right on your desktop.</p></article>
+      <article class="bn"><svg class="card__ico"><use href="#i-layers"/></svg><h3>Icon packs</h3><p>Browse and install icon themes from Settings. Built-in icons switch between dark and light glyphs automatically.</p></article>
+      <article class="bn"><svg class="card__ico"><use href="#i-sun"/></svg><h3>Light &amp; dark</h3><p>A real light mode — not an inverted dark one.</p></article>
+      <article class="bn"><svg class="card__ico"><use href="#i-terminal"/></svg><h3>Hyprland, tamed</h3><p>Tiling when you want it, floating windows with snap layouts when you don't.</p></article>
+      <article class="bn bn--wide"><svg class="card__ico"><use href="#i-wave"/></svg><h3>Studio-grade audio</h3><p>A headless libjamesdsp engine handles system-wide EQ and effects with a tiny footprint — controlled from Settings, no separate app.</p></article>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── Under the hood ───────── -->
+<section class="sec" id="system" data-section="System" data-icon="taskmanager" data-blurb="Arch-based, Hyprland, Quickshell, Rust.">
+  <div class="wrap two two--rev">
+    <div class="two__viz reveal">
+      <div class="stack">
+        <div class="stack__row"><b>Shell</b><span>Quickshell · Qt 6 · QML</span></div>
+        <div class="stack__row"><b>Compositor</b><span>Hyprland · Lua config</span></div>
+        <div class="stack__row"><b>Daemons</b><span>Rust (<code>anid-sysd</code>) · C (jdsp)</span></div>
+        <div class="stack__row"><b>Base</b><span>Arch / CachyOS · Btrfs · Limine</span></div>
+        <div class="stack__row"><b>Compat</b><span>Wine · Proton · Waydroid · Darling · QEMU</span></div>
+        <div class="stack__row"><b>Installer</b><span>Native Qt/QML · LUKS2 · dual-boot</span></div>
+      </div>
+    </div>
+    <div class="two__text reveal">
+      <span class="eyebrow">Under the hood</span>
+      <h2>Polished on top. <span class="grad">Solid underneath.</span></h2>
+      <p>Atrium is Arch Linux with a purpose-built shell. Btrfs snapshots are bootable from Limine, the installer can sit next to Windows, and heavy lifting lives in small native daemons instead of a browser engine.</p>
+      <ul class="ticks">
+        <li><svg><use href="#i-shield"/></svg> Snapshot rollback from the boot menu</li>
+        <li><svg><use href="#i-chip"/></svg> Native daemons for system stats, clipboard and audio</li>
+        <li><svg><use href="#i-terminal"/></svg> Everything is scriptable over IPC</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── Get it ───────── -->
+<section class="sec sec--cta" id="get" data-section="Get Atrium" data-icon="store" data-blurb="Early preview.">
+  <div class="wrap">
+    <div class="ctabox reveal">
+      <svg class="hero__logo hero__logo--sm" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".25"/></svg>
+      <h2>Atrium OS is an early&nbsp;preview.</h2>
+      <p>The project is developed in the open. Star the repo to follow progress, read the docs, or file an issue. ISO downloads will be announced there first.</p>
+      <div class="cta">
+        <a class="btn btn--primary" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> github.com/sadaanis/atrium-os</a>
+        <a class="btn" href="https://github.com/sadaanis/atrium-os/issues" target="_blank" rel="noopener">Report an issue</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="foot">
+  <div class="wrap foot__in">
+    <div class="foot__brand"><svg viewBox="0 0 64 64" width="22" height="22" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="6" stroke-linejoin="round"/></svg> Atrium OS</div>
+    <p>Built on <a href="https://github.com/andreumassanet/impasto" target="_blank" rel="noopener">Impasto</a> (GPL-3.0), <a href="https://hypr.land" target="_blank" rel="noopener">Hyprland</a>, <a href="https://quickshell.org" target="_blank" rel="noopener">Quickshell</a> and <a href="https://cachyos.org" target="_blank" rel="noopener">CachyOS</a>/Arch. Not affiliated with Apple, Microsoft or Google; product names belong to their owners.</p>
+    <p class="foot__small">© 2026 Atrium OS · <a href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener">GitHub</a></p>
+  </div>
+</footer>
+
+<script src="assets/js/main.js" defer></script>
+</body>
+</html>
