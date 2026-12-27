@@ -693,7 +693,8 @@ Style:
           model: "Sadaanbot 3.5 Flash",
           stream: false,
           temperature: 0.55,
-          max_tokens: 600,
+          max_tokens: 1800,
+          thinking_budget_tokens: 256,
           messages
         })
       });
