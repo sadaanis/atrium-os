@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=14">
+<link rel="stylesheet" href="assets/css/style.css?v=15">
 </head>
 <body>
 
@@ -195,6 +195,7 @@
   </div>
 </div>
 <div class="island-scrim" id="islScrim"></div>
+<div class="top-fade" aria-hidden="true"></div>
 
 <!-- ───────── Hero (studio editorial + live draggable OS viewport) ───────── -->
 <header class="hero" id="top" data-section="Atrium" data-icon="assistant" data-blurb="A desktop with superpowers.">
@@ -244,13 +245,15 @@
             <span class="hwin__badge">zsh</span>
           </header>
           <div class="hwin__body hterm">
-            <p><span class="p">~</span> <span class="c">atrium status</span></p>
-            <p class="o">shell      Quickshell · Qt 6.12</p>
-            <p class="o">compositor Hyprland 0.57 (Lua)</p>
-            <p class="o">audio      libjamesdsp headless</p>
-            <p class="o">memory     1.42 GiB idle</p>
-            <p class="o">snapshots  Btrfs + Limine ready</p>
-            <p><span class="p">~</span> <span class="c">_</span><span class="hcur"></span></p>
+            <p><span class="p">~</span><span class="c">atrium status</span></p>
+            <dl class="hterm__grid">
+              <dt>shell</dt><dd>Quickshell · Qt 6.12</dd>
+              <dt>compositor</dt><dd>Hyprland 0.57 (Lua)</dd>
+              <dt>audio</dt><dd>libjamesdsp headless</dd>
+              <dt>memory</dt><dd>1.42 GiB idle</dd>
+              <dt>snapshots</dt><dd>Btrfs + Limine ready</dd>
+            </dl>
+            <p><span class="p">~</span><span class="hcur"></span></p>
           </div>
         </article>
 
@@ -471,7 +474,7 @@
 </section>
 
 <!-- ───────── Atrium TVOS (blank placeholder) ───────── -->
-<section class="sec sec--tvos" id="tvos" data-section="TVOS" data-icon="layers" data-blurb="Atrium TVOS.">
+<section class="sec sec--tvos" id="tvos" data-section="TVOS" data-icon="appmanager" data-blurb="Atrium TVOS.">
   <div class="wrap">
     <div class="tvos-box reveal">
       <h2>Atrium TVOS</h2>
@@ -571,6 +574,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=14" defer></script>
+<script src="assets/js/main.js?v=15" defer></script>
 </body>
 </html>
