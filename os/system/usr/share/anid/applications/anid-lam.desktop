@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Anid Linux App Manager
+Exec=anid-lam %f
+Icon=system-software-install
+NoDisplay=true
+Terminal=false
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-deb;application/x-rpm;application/vnd.flatpak;application/vnd.flatpak.ref;

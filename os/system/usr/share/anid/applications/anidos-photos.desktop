@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Photos
+GenericName=Photo Gallery & System Album Organizer
+Comment=View photos ordered by date or organized by folder across your entire system
+Exec=anidos-app photos
+Icon=multimedia-photo-viewer
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+StartupWMClass=org.quickshell
+Keywords=Photos;Gallery;Pictures;Images;Albums;Folders;Camera;AnidOS;

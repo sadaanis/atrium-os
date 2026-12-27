@@ -1,0 +1,23 @@
+#!/bin/bash
+# Lightweight uwsm-app shim for running Omarchy launchers directly in Hyprland on AnidOS.
+export OMARCHY_PATH="${OMARCHY_PATH:-$HOME/.local/share/omarchy}"
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+
+if [[ ${1:-} == "ping" || ${1:-} == "stop" ]]; then
+  exit 0
+fi
+
+# Strip uwsm flags (-T, -s <slice>, -a <app-id>, -u <unit>, --)
+while (( $# > 0 )); do
+  case "$1" in
+    --) shift; break ;;
+    -s|-t|-a|-u|--slice|--type|--app-id|--unit) shift 2 2>/dev/null || break ;;
+    --slice=*|--type=*|--app-id=*|--unit=*) shift ;;
+    -T|-S|-N|--terminal|--silent|--no-notify) shift ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+
+(( $# > 0 )) || exit 0
+exec setsid -f "$@" </dev/null >/dev/null 2>&1

@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Atrium OS Privileged Helper Daemon (anidos-helperd).
+
+Manages privileged system tasks: ephemeral 5-minute firewall pinholes for LocalSend,
+safe cancellation of Store package transactions, SDDM greeter wallpaper/cursor sync,
+and optional OLED Panel Self-Refresh (PSR) toggle.
+"""
+
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+STATE_FILE = "/run/anid-share-unlocked"
+SDDM_THEME_DIR = "/usr/share/sddm/themes/anidos"
+SDDM_CONF_PATH = "/etc/sddm.conf.d/10-anidos.conf"
+LIMINE_DEFAULTS = "/etc/default/limine"
+
+PROTECTED_COMMS = {
+    "qs",
+    "quickshell",
+    "anidos-qs-watch",
+    "anidos-qs-watchdog",
+    "hyprland",
+    "start-hyprland",
+    "sddm",
+    "systemd",
+    "dbus-daemon",
+    "pipewire",
+    "antigravity",
+    "antigravity-app",
+}
+
+
+def nft_run(cmd_args):
+    try:
+        return subprocess.run(["nft", *cmd_args], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+
+
+def unlock_share(duration=300):
+    print(f"[anidos-helperd] Opening 5-minute ephemeral firewall pinhole ({duration}s)...")
+    nft_run(["add", "rule", "inet", "filter", "input", "tcp", "dport", "{53317, 42000-42010}", "counter", "accept", "comment", "\"anid-ephemeral-share\""])
+    nft_run(["add", "rule", "inet", "filter", "input", "udp", "dport", "{53317, 42000-42010}", "counter", "accept", "comment", "\"anid-ephemeral-share\""])
+
+    try:
+        with open(STATE_FILE, "w") as f:
+            f.write(str(int(time.time() + duration)))
+    except Exception:
+        pass
+
+    pid = os.fork()
+    if pid == 0:
+        time.sleep(duration)
+        lock_share()
+        sys.exit(0)
+    print("✓ Local share ports unlocked for 5 minutes.")
+
+
+def lock_share():
+    print("[anidos-helperd] Closing ephemeral firewall pinhole...")
+    nft_run(["delete", "rule", "inet", "filter", "input", "comment", "\"anid-ephemeral-share\""])
+    if os.path.exists(STATE_FILE):
+        try:
+            os.remove(STATE_FILE)
+        except Exception:
+            pass
+    print("✓ Ports closed.")
+
+
+def _read_proc_info():
+    ppid_of = {}
+    children = {}
+    comm_of = {}
+    cmdline_of = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            rp = stat.rfind(")")
+            if rp < 0:
+                continue
+            rest = stat[rp + 1 :].split()
+            if len(rest) < 2:
+                continue
+            ppid = int(rest[1])
+            ppid_of[pid] = ppid
+            children.setdefault(ppid, []).append(pid)
+            with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="replace") as f:
+                comm_of[pid] = f.read().strip().lower()
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmdline_of[pid] = f.read().decode("utf-8", "replace").replace("\x00", " ").strip()
+        except Exception:
+            continue
+    return ppid_of, children, comm_of, cmdline_of
+
+
+def _collect_ancestors(start_pid, ppid_of):
+    anc = set()
+    cur = start_pid
+    for _ in range(64):
+        if cur <= 1 or cur in anc:
+            break
+        anc.add(cur)
+        cur = ppid_of.get(cur, 0)
+    return anc
+
+
+def cancel_shelly(pkg_name=""):
+    """Safely terminate ONLY specific Store transaction PIDs and their descendants."""
+    my_pid = os.getpid()
+    ppid_of, children, comm_of, cmdline_of = _read_proc_info()
+    ancestors = _collect_ancestors(my_pid, ppid_of)
+
+    protected_pids = set(ancestors)
+    for pid, comm in comm_of.items():
+        if comm in PROTECTED_COMMS:
+            protected_pids.add(pid)
+
+    patterns = (
+        "/usr/bin/shelly",
+        "/usr/lib/anid/anidos-aur-install",
+        "/usr/bin/makepkg",
+        "/usr/bin/pacman",
+        "atrium-pacman",
+        "anid-sysd store tx",
+    )
+
+    store_tx_roots = set()
+    for pid, cmdline in cmdline_of.items():
+        if "anid-sysd store tx" in cmdline and "store cancel" not in cmdline:
+            if not pkg_name or pkg_name in cmdline:
+                store_tx_roots.add(pid)
+
+    store_tx_tree = set()
+    stack = list(store_tx_roots)
+    while stack:
+        cur = stack.pop()
+        if cur <= 1 or cur in protected_pids or cur in store_tx_tree:
+            continue
+        store_tx_tree.add(cur)
+        stack.extend(children.get(cur, []))
+
+    roots = set(store_tx_roots)
+    for pid, cmdline in cmdline_of.items():
+        if pid <= 1 or pid in protected_pids:
+            continue
+        if "store cancel" in cmdline or "cancel-shelly" in cmdline:
+            continue
+        comm = comm_of.get(pid, "")
+        matched = comm in {"pacman", "makepkg", "shelly"} or any(pat in cmdline for pat in patterns)
+        if not matched:
+            continue
+        if pkg_name:
+            if pkg_name in cmdline or pid in store_tx_tree or comm == "makepkg":
+                roots.add(pid)
+        else:
+            roots.add(pid)
+
+    targets = []
+    seen = set()
+
+    def dfs(pid):
+        if pid <= 1 or pid in protected_pids or pid in seen:
+            return
+        seen.add(pid)
+        for kid in children.get(pid, []):
+            dfs(kid)
+        targets.append(pid)
+
+    for r in roots:
+        dfs(r)
+
+    killed = []
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            killed.append(pid)
+        except Exception:
+            pass
+
+    if killed:
+        time.sleep(0.6)
+        for pid in killed:
+            if os.path.exists(f"/proc/{pid}"):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+
+    try:
+        still = subprocess.run(["pgrep", "-x", "pacman"], stdout=subprocess.DEVNULL).returncode == 0
+        if not still:
+            if os.path.exists("/var/lib/pacman/db.lck"):
+                os.unlink("/var/lib/pacman/db.lck")
+            for d in glob.glob("/var/cache/pacman/pkg/download-*"):
+                shutil.rmtree(d, ignore_errors=True)
+    except Exception:
+        pass
+    print('{"ok": true, "cancelled": true}')
+
+
+def set_greeter_wallpaper(src_path):
+    if not src_path or not os.path.isfile(src_path):
+        print(json.dumps({"ok": False, "error": f"Image not found: {src_path}"}))
+        sys.exit(1)
+    os.makedirs(SDDM_THEME_DIR, exist_ok=True)
+    tmp_jpg = os.path.join(SDDM_THEME_DIR, ".background.jpg.tmp")
+    dst_jpg = os.path.join(SDDM_THEME_DIR, "background.jpg")
+    dst_png = os.path.join(SDDM_THEME_DIR, "background.png")
+    converted = False
+    try:
+        from PIL import Image
+        im = Image.open(src_path).convert("RGB")
+        im.save(tmp_jpg, "JPEG", quality=92, optimize=True)
+        converted = True
+    except Exception:
+        pass
+    if not converted:
+        shutil.copy2(src_path, tmp_jpg)
+    os.chmod(tmp_jpg, 0o644)
+    shutil.chown(tmp_jpg, "root", "root")
+    os.replace(tmp_jpg, dst_jpg)
+    try:
+        shutil.copy2(dst_jpg, dst_png)
+        os.chmod(dst_png, 0o644)
+        shutil.chown(dst_png, "root", "root")
+    except Exception:
+        pass
+    print(json.dumps({"ok": True, "path": dst_jpg}))
+
+
+def _upsert_ini_key(lines, section, key, value):
+    sec_hdr = f"[{section}]"
+    sec_idx = None
+    for i, ln in enumerate(lines):
+        if ln.strip() == sec_hdr:
+            sec_idx = i
+            break
+    if sec_idx is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append(sec_hdr)
+        lines.append(f"{key}={value}")
+        return lines
+    end_idx = len(lines)
+    for i in range(sec_idx + 1, len(lines)):
+        if lines[i].strip().startswith("[") and lines[i].strip().endswith("]"):
+            end_idx = i
+            break
+    for i in range(sec_idx + 1, end_idx):
+        if lines[i].strip().startswith(key + "="):
+            lines[i] = f"{key}={value}"
+            return lines
+    lines.insert(end_idx, f"{key}={value}")
+    return lines
+
+
+def sync_greeter_cursor(theme_or_dir, size_str="24"):
+    try:
+        size = max(16, min(64, int(str(size_str))))
+    except Exception:
+        size = 24
+    theme_name = theme_or_dir
+    if os.path.isdir(theme_or_dir) and os.path.isdir(os.path.join(theme_or_dir, "cursors")):
+        dest = "/usr/share/icons/atrium-cursor"
+        tmp = f"/usr/share/icons/.atrium-cursor-staging-{os.getpid()}"
+        if os.path.exists(tmp):
+            shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(theme_or_dir, tmp, symlinks=True)
+        for root_d, dirs, files in os.walk(tmp):
+            os.chmod(root_d, 0o755)
+            try:
+                os.chown(root_d, 0, 0)
+            except Exception:
+                pass
+            for fn in files:
+                fp = os.path.join(root_d, fn)
+                if not os.path.islink(fp):
+                    os.chmod(fp, 0o644)
+                    try:
+                        os.chown(fp, 0, 0)
+                    except Exception:
+                        pass
+        if os.path.exists(dest):
+            shutil.rmtree(dest, ignore_errors=True)
+        os.replace(tmp, dest)
+        theme_name = "atrium-cursor"
+    elif not os.path.isdir(os.path.join("/usr/share/icons", theme_name)):
+        theme_name = "Bibata-Modern-Classic"
+
+    os.makedirs(os.path.dirname(SDDM_CONF_PATH), exist_ok=True)
+    lines = []
+    if os.path.isfile(SDDM_CONF_PATH):
+        with open(SDDM_CONF_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
+    else:
+        lines = ["# Atrium OS SDDM Greeter Configuration"]
+
+    # Merge GreeterEnvironment cleanly
+    env_parts = {"QML_XHR_ALLOW_FILE_READ": "1"}
+    for ln in lines:
+        if ln.strip().startswith("GreeterEnvironment="):
+            raw = ln.split("=", 1)[1].strip()
+            for part in raw.split(","):
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    env_parts[k.strip()] = v.strip()
+    env_parts["XCURSOR_THEME"] = theme_name
+    env_parts["XCURSOR_SIZE"] = str(size)
+    env_str = ",".join(f"{k}={v}" for k, v in env_parts.items())
+
+    lines = _upsert_ini_key(lines, "General", "GreeterEnvironment", env_str)
+    lines = _upsert_ini_key(lines, "Theme", "CursorTheme", theme_name)
+    lines = _upsert_ini_key(lines, "Theme", "CursorSize", str(size))
+
+    tmp_conf = SDDM_CONF_PATH + ".tmp"
+    with open(tmp_conf, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines).rstrip() + "\n")
+    os.chmod(tmp_conf, 0o644)
+    shutil.chown(tmp_conf, "root", "root")
+    os.replace(tmp_conf, SDDM_CONF_PATH)
+    print(json.dumps({"ok": True, "theme": theme_name, "size": size}))
+
+
+def set_oled_psr(state):
+    enable = state.lower() in ("1", "true", "on", "yes")
+    if not os.path.isfile(LIMINE_DEFAULTS):
+        print(json.dumps({"ok": False, "error": f"Missing {LIMINE_DEFAULTS}"}))
+        sys.exit(1)
+    with open(LIMINE_DEFAULTS, "r", encoding="utf-8") as f:
+        txt = f.read()
+    new_psr = "xe.enable_psr=1" if enable else "xe.enable_psr=0"
+    new_pr = "xe.enable_panel_replay=1" if enable else "xe.enable_panel_replay=0"
+    if "xe.enable_psr=" in txt:
+        txt = re.sub(r"xe\.enable_psr=\d+", new_psr, txt)
+    else:
+        txt = re.sub(r'(KERNEL_CMDLINE\[default\]\s*=\s*"[^"]*)(")', rf"\1 {new_psr}\2", txt, count=1)
+    if "xe.enable_panel_replay=" in txt:
+        txt = re.sub(r"xe\.enable_panel_replay=\d+", new_pr, txt)
+    with open(LIMINE_DEFAULTS, "w", encoding="utf-8") as f:
+        f.write(txt)
+    if shutil.which("limine-update"):
+        subprocess.run(["limine-update"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(json.dumps({"ok": True, "psrEnabled": enable, "rebootRequired": True}))
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: anidos-helperd <share-unlock|share-lock|share-status|cancel-shelly|set-greeter-wallpaper|sync-greeter-cursor|set-oled-psr> [args...]")
+        sys.exit(1)
+
+    cmd = sys.argv[1]
+    if cmd == "cancel-shelly":
+        cancel_shelly(sys.argv[2] if len(sys.argv) > 2 else "")
+    elif cmd == "set-greeter-wallpaper":
+        set_greeter_wallpaper(sys.argv[2] if len(sys.argv) > 2 else "")
+    elif cmd == "sync-greeter-cursor":
+        sync_greeter_cursor(sys.argv[2] if len(sys.argv) > 2 else "Bibata-Modern-Classic", sys.argv[3] if len(sys.argv) > 3 else "24")
+    elif cmd == "set-oled-psr":
+        set_oled_psr(sys.argv[2] if len(sys.argv) > 2 else "off")
+    elif cmd == "share-unlock":
+        dur = int(sys.argv[2]) if len(sys.argv) > 2 else 300
+        unlock_share(dur)
+    elif cmd == "share-lock":
+        lock_share()
+    elif cmd == "share-status":
+        if os.path.exists(STATE_FILE):
+            try:
+                with open(STATE_FILE, "r") as f:
+                    expiry = int(f.read().strip())
+                rem = max(0, expiry - int(time.time()))
+                print(f'{{"unlocked": true, "remaining_seconds": {rem}}}')
+                return
+            except Exception:
+                pass
+        print('{"unlocked": false, "remaining_seconds": 0}')
+
+
+if __name__ == "__main__":
+    main()

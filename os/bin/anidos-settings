@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# AnidOS Settings App Launcher
+set -euo pipefail
+
+SECTION="${1:-}"
+
+if command -v qs &>/dev/null; then
+    if [ -n "$SECTION" ]; then
+        qs ipc call settings section "$SECTION" 2>/dev/null || qs ipc call settings open 2>/dev/null || true
+    else
+        qs ipc call settings open 2>/dev/null || true
+    fi
+fi

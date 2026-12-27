@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# anid-preserve-customizations — Idempotent guard restoring AnidOS overrides
+# after Arch, CachyOS, Impasto, or desktop package upgrades.
+set -euo pipefail
+
+ROOT="/"
+if [[ ${1:-} == "--root" && -n ${2:-} ]]; then
+    ROOT="${2%/}"
+    [[ -z "$ROOT" ]] && ROOT="/"
+fi
+
+p() {
+    if [[ "$ROOT" == "/" ]]; then
+        printf '/%s\n' "${1#/}"
+    else
+        printf '%s/%s\n' "$ROOT" "${1#/}"
+    fi
+}
+
+# 1. Preserve AnidOS identity only on genuine AnidOS targets
+OS_TEMPLATE="$(p /usr/share/anid/branding/os-release)"
+if [[ -f "$OS_TEMPLATE" ]]; then
+    cp -f "$OS_TEMPLATE" "$(p /etc/os-release)" 2>/dev/null || true
+    cp -f "$OS_TEMPLATE" "$(p /usr/lib/os-release)" 2>/dev/null || true
+    printf 'Atrium OS v1.0 (\\l)\n\n' > "$(p /etc/issue)" 2>/dev/null || true
+fi
+
+# 2. Preserve SDDM GUI greeter & prevent impasto/tty1 autologin hijack
+if [[ -d "$(p /usr/share/sddm/themes/anidos)" ]]; then
+    mkdir -p "$(p /etc/sddm.conf.d)" "$(p /etc/systemd/system)"
+    rm -f "$(p /etc/sddm.conf.d/10-impasto.conf)" \
+          "$(p /etc/sddm.conf.d/kde_settings.conf)" \
+          "$(p /etc/systemd/system/getty@tty1.service.d/autologin.conf)" 2>/dev/null || true
+    if [[ -f "$(p /usr/lib/systemd/system/sddm.service)" ]]; then
+        ln -sfn /usr/lib/systemd/system/sddm.service "$(p /etc/systemd/system/display-manager.service)"
+    fi
+    if [[ ! -f "$(p /etc/sddm.conf.d/10-anidos.conf)" ]]; then
+        cat << 'EOF' > "$(p /etc/sddm.conf.d/10-anidos.conf)"
+# AnidOS SDDM Greeter Configuration
+[General]
+GreeterEnvironment=QML_XHR_ALLOW_FILE_READ=1
+
+[Theme]
+Current=anidos
+FacesDir=/var/lib/anidos/faces
+EOF
+    fi
+fi
+
+# 3. Preserve Plymouth AnidOS theme & Bootintro / F6 silent boot services
+if [[ -d "$(p /usr/share/plymouth/themes/anidos)" ]]; then
+    mkdir -p "$(p /etc/plymouth)"
+    cat << 'EOF' > "$(p /etc/plymouth/plymouthd.conf)"
+[Daemon]
+Theme=anidos
+ShowDelay=0
+DeviceTimeout=5
+EOF
+fi
+
+MKINIT="$(p /etc/mkinitcpio.conf)"
+if [[ -f "$MKINIT" && -f "$(p /etc/initcpio/hooks/anid-f6)" ]]; then
+    if ! grep -Eq 'HOOKS=.*\banid-f6\b' "$MKINIT"; then
+        sed -E -i '/^HOOKS=/{s/\bplymouth\b/plymouth anid-f6/g; t; s/\bblock\b/plymouth anid-f6 block/g}' "$MKINIT" || true
+    fi
+fi
+
+mkdir -p "$(p /etc/systemd/system/multi-user.target.wants)" "$(p /etc/systemd/system/sysinit.target.wants)"
+for svc in anidos-bootintro.service anidos-limine-silent.service anidos-power-tune.service; do
+    if [[ -f "$(p /etc/systemd/system/$svc)" ]]; then
+        ln -sfn "/etc/systemd/system/$svc" "$(p /etc/systemd/system/multi-user.target.wants/$svc)"
+    fi
+done
+if [[ -f "$(p /etc/systemd/system/anidos-f6-boot.service)" ]]; then
+    ln -sfn /etc/systemd/system/anidos-f6-boot.service "$(p /etc/systemd/system/sysinit.target.wants/anidos-f6-boot.service)"
+fi
+
+if [[ "$ROOT" == "/" && -x /usr/lib/anid/anid-f6-boot ]]; then
+    /usr/lib/anid/anid-f6-boot --silence --force >/dev/null 2>&1 || true
+fi
+
+# 4. Preserve Pacman NoUpgrade protection for core AnidOS config files
+PACCONF="$(p /etc/pacman.conf)"
+NO_UPGRADE="etc/os-release etc/issue etc/plymouth/plymouthd.conf etc/sddm.conf.d/10-anidos.conf etc/mkinitcpio.conf etc/pacman.conf"
+if [[ -f "$PACCONF" ]]; then
+    if grep -Eq '^NoUpgrade\s*=' "$PACCONF"; then
+        for rel in $NO_UPGRADE; do
+            grep -Fq "$rel" "$PACCONF" || sed -i "s|^NoUpgrade\s*=.*|& $rel|" "$PACCONF"
+        done
+    else
+        sed -i "/^\[options\]/a NoUpgrade   = $NO_UPGRADE" "$PACCONF"
+    fi
+fi
+
+# 5. Keep all AnidOS apps system-wide & mask leftover KDE/Cachy/Qt-dev desktop clutter
+ANID_APPS_SRC="$(p /usr/share/anid/applications)"
+SYS_APPS="$(p /usr/share/applications)"
+LOCAL_APPS="$(p /usr/local/share/applications)"
+mkdir -p "$SYS_APPS" "$LOCAL_APPS"
+
+if [[ -d "$ANID_APPS_SRC" ]]; then
+    cp -f "$ANID_APPS_SRC/"*.desktop "$SYS_APPS/" 2>/dev/null || true
+    if [[ -d "$(p /etc/skel/.local/share/applications)" ]]; then
+        cp -f "$ANID_APPS_SRC/"*.desktop "$(p /etc/skel/.local/share/applications/)" 2>/dev/null || true
+    fi
+fi
+
+rm -f "$(p /etc/xdg/autostart/cachyos-hello.desktop)" \
+      "$(p /etc/skel/.config/autostart/cachyos-hello.desktop)" 2>/dev/null || true
+
+HIDE_IDS=(
+    org.kde.kcalc.desktop
+    org.kde.kate.desktop
+    org.kde.kwrite.desktop
+    org.kde.spectacle.desktop
+    org.kde.partitionmanager.desktop
+    org.kde.kinfocenter.desktop
+    org.kde.kmenuedit.desktop
+    org.kde.bluedevilsendfile.desktop
+    org.kde.bluedevilwizard.desktop
+    org.kde.polkit-kde-authentication-agent-1.desktop
+    org.kde.kded6.desktop
+    org.kde.kiod6.desktop
+    org.kde.keditfiletype.desktop
+    org.kde.knewstuff-dialog6.desktop
+    org.kde.knighttimed.desktop
+    org.kde.ksecretd.desktop
+    org.kde.kwalletd.desktop
+    org.kde.plasma.settings.open.desktop
+    org.kde.plasma.emojier.desktop
+    org.kde.dolphin.desktop
+    org.kde.konsole.desktop
+    ktelnetservice6.desktop
+    kxkb2locale1.desktop
+    breezestyleconfig.desktop
+    lstopo.desktop
+    xgps.desktop
+    xgpsspeed.desktop
+    orca.desktop
+    signon-ui.desktop
+    user-dirs-update-gtk.desktop
+    avahi-discover.desktop
+    bssh.desktop
+    bvnc.desktop
+    cachyos-hello.desktop
+    cachyos-pi.desktop
+    org.cachyos.KernelManager.desktop
+    org.cachyos.scx-manager.desktop
+    btrfs-assistant.desktop
+    limine-snapper-restore.desktop
+    qt6ct.desktop
+    assistant.desktop
+    designer.desktop
+    linguist.desktop
+    qdbusviewer.desktop
+    qv4l2.desktop
+    qvidcap.desktop
+    systemsettings.desktop
+    kdesystemsettings.desktop
+    calamares.desktop
+    cachyos-calamares.desktop
+)
+
+for id in "${HIDE_IDS[@]}"; do
+    cat << 'EOF' > "$LOCAL_APPS/$id"
+[Desktop Entry]
+Type=Application
+Hidden=true
+NoDisplay=true
+EOF
+done

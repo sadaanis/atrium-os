@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=System Settings
+Comment=System and Desktop Settings
+Exec=anidos-settings
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-settings.png
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupWMClass=org.quickshell
+Keywords=Settings;Preferences;Configuration;Options;Appearance;Theme;Windows;Waybar;Dock;Atrium OS;

@@ -742,116 +742,163 @@ Style:
   // stagger children of revealed grids
   $$(".grid3,.grid4,.bento,.appgrid,.mats,.stack").forEach(g => [...g.children].forEach(k => { k.classList.add("reveal"); rio.observe(k); }));
 
-  /* ───────────── Interactive hero (tilt prism, aurora, particle mesh, power chips) ───────────── */
-  const hero = $("#top"), heroPrism = $("#heroPrism"), heroRipple = $("#heroRipple"), heroCanvas = $("#heroFx");
-  if (hero) {
-    let px = 0.5, py = 0.36, tx = 0.5, ty = 0.36, heroRaf = 0;
-    const setHeroVars = () => {
-      px += (tx - px) * 0.12;
-      py += (ty - py) * 0.12;
-      hero.style.setProperty("--hx", (px * 100).toFixed(2) + "%");
-      hero.style.setProperty("--hy", (py * 100).toFixed(2) + "%");
-      if (heroPrism) {
-        heroPrism.style.setProperty("--ry", ((px - 0.5) * 26).toFixed(2) + "deg");
-        heroPrism.style.setProperty("--rx", ((0.5 - py) * 22).toFixed(2) + "deg");
-      }
-      if (Math.abs(tx - px) > 0.001 || Math.abs(ty - py) > 0.001) {
-        heroRaf = requestAnimationFrame(setHeroVars);
-      } else {
-        heroRaf = 0;
-      }
-    };
-    hero.addEventListener("pointermove", e => {
-      const r = hero.getBoundingClientRect();
-      tx = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
-      ty = Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height)));
-      if (!heroRaf && !reduceMotion) heroRaf = requestAnimationFrame(setHeroVars);
-    });
-    hero.addEventListener("pointerleave", () => {
-      tx = 0.5; ty = 0.36;
-      if (!heroRaf && !reduceMotion) heroRaf = requestAnimationFrame(setHeroVars);
-    });
-    heroPrism?.addEventListener("click", () => {
-      if (heroRipple) {
-        heroRipple.classList.remove("pop");
-        void heroRipple.offsetWidth;
-        heroRipple.classList.add("pop");
-      }
-      const colors = ["56,189,248", "129,140,248", "192,132,252", "48,209,88", "251,146,60"];
-      const next = colors[Math.floor(Math.random() * colors.length)];
-      hero.style.setProperty("--pcolor", next);
-      showToast({ name: "Atrium OS", icon: "assistant", blurb: "A desktop with superpowers." });
-    });
-
-    $$("#heroPowers .power").forEach(btn => {
-      const c = btn.dataset.color || "56,189,248";
-      btn.style.setProperty("--pc", c);
-      btn.addEventListener("pointerenter", () => {
-        hero.style.setProperty("--pcolor", c);
-        btn.classList.add("is-lit");
+  /* ───────────── Hero interactive OS command bar (real live actions) ───────────── */
+  const hero = $("#top"), cmdInput = $("#cmdInput"), cmdList = $("#cmdList"), cmdStatus = $("#cmdStatus");
+  const heroWall = $(".hero__wall");
+  if (heroWall && !reduceMotion) {
+    let wyTick = false;
+    addEventListener("scroll", () => {
+      if (wyTick) return; wyTick = true;
+      requestAnimationFrame(() => {
+        heroWall.style.setProperty("--wy", Math.min(90, scrollY * 0.14).toFixed(1) + "px");
+        wyTick = false;
       });
-      btn.addEventListener("pointerleave", () => btn.classList.remove("is-lit"));
-      btn.addEventListener("click", () => {
-        if (btn.dataset.blurb) showToast({ name: btn.textContent.trim(), icon: btn.dataset.icon || "assistant", blurb: btn.dataset.blurb });
-      });
-    });
-
-    // Lightweight interactive particle constellation
-    if (heroCanvas && !reduceMotion) {
-      const ctx = heroCanvas.getContext("2d");
-      let w = 0, h = 0, dpr = Math.min(2, devicePixelRatio || 1), pts = [], heroVisible = true;
-      const resizeHeroFx = () => {
-        const r = hero.getBoundingClientRect();
-        w = r.width; h = r.height;
-        heroCanvas.width = Math.max(1, Math.floor(w * dpr));
-        heroCanvas.height = Math.max(1, Math.floor(h * dpr));
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const count = Math.min(38, Math.max(18, Math.floor(w / 38)));
-        pts = Array.from({ length: count }, () => ({
-          x: Math.random() * w,
-          y: Math.random() * h,
-          vx: (Math.random() - 0.5) * 0.35,
-          vy: (Math.random() - 0.5) * 0.35,
-          r: 1.2 + Math.random() * 1.6
-        }));
-      };
-      resizeHeroFx();
-      addEventListener("resize", resizeHeroFx);
-      new IntersectionObserver(([e]) => { heroVisible = e.isIntersecting; }).observe(hero);
-
-      const drawFx = () => {
-        if (heroVisible) {
-          ctx.clearRect(0, 0, w, h);
-          const rgb = getComputedStyle(hero).getPropertyValue("--pcolor").trim() || "56,189,248";
-          const mx = px * w, my = py * h;
-          for (let i = 0; i < pts.length; i++) {
-            const p = pts[i];
-            p.x += p.vx; p.y += p.vy;
-            if (p.x < 0 || p.x > w) p.vx *= -1;
-            if (p.y < 0 || p.y > h) p.vy *= -1;
-            const dx = mx - p.x, dy = my - p.y, md = Math.hypot(dx, dy);
-            if (md < 180 && md > 1) { p.x += (dx / md) * 0.25; p.y += (dy / md) * 0.25; }
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(${rgb},${md < 200 ? 0.65 : 0.28})`;
-            ctx.fill();
-            for (let j = i + 1; j < pts.length; j++) {
-              const q = pts[j], d = Math.hypot(p.x - q.x, p.y - q.y);
-              if (d < 115) {
-                ctx.beginPath();
-                ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
-                ctx.strokeStyle = `rgba(${rgb},${((1 - d / 115) * 0.16).toFixed(3)})`;
-                ctx.lineWidth = 1;
-                ctx.stroke();
-              }
-            }
-          }
-        }
-        requestAnimationFrame(drawFx);
-      };
-      requestAnimationFrame(drawFx);
-    }
+    }, { passive: true });
   }
+
+  if (cmdInput && cmdList) {
+    const setStatus = (msg) => { if (cmdStatus) cmdStatus.textContent = msg; };
+    const ACTIONS = [
+      {
+        label: () => root.dataset.theme === "light" ? "Switch to Dark mode" : "Switch to Light mode",
+        hint: "Appearance", icon: "i-sun", keys: "theme dark light appearance mode",
+        run: () => {
+          const next = root.dataset.theme === "light" ? "dark" : "light";
+          setTheme(next);
+          setStatus(`✓ Switched to ${next} mode`);
+          showToast({ name: "Appearance", icon: "settings", blurb: `Switched to ${next} mode.` });
+        }
+      },
+      {
+        label: "Switch desktop to Hyprland Classic",
+        hint: "Preset", icon: "i-terminal", keys: "hyprland tiling preset desktop bar",
+        run: () => {
+          setSeg("preset", "hyprland", true);
+          $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+          setStatus("✓ Applied Hyprland Classic preset");
+        }
+      },
+      {
+        label: "Switch desktop to macOS",
+        hint: "Preset", icon: "i-layers", keys: "macos dock notch preset desktop",
+        run: () => {
+          setSeg("preset", "macos", true);
+          $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+          setStatus("✓ Applied macOS preset");
+        }
+      },
+      {
+        label: "Switch desktop to Windows",
+        hint: "Preset", icon: "i-layers", keys: "windows taskbar preset desktop",
+        run: () => {
+          setSeg("preset", "windows", true);
+          $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+          setStatus("✓ Applied Windows preset");
+        }
+      },
+      {
+        label: "Enable Liquid Glass surface",
+        hint: "Material", icon: "i-image", keys: "liquid glass material blur refraction",
+        run: () => {
+          setSeg("material", "liquid", true);
+          $("#materials")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+          setStatus("✓ Enabled Liquid Glass material");
+        }
+      },
+      {
+        label: "Ask Atrium AI",
+        hint: "Live chat", icon: "i-bolt", keys: "ai assistant chat sadaanbot ask",
+        run: () => {
+          $("#ai")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+          setTimeout(() => $("#aiInput")?.focus({ preventScroll: true }), 420);
+          setStatus("✓ Opened Atrium AI chat");
+        }
+      },
+      {
+        label: "Open Dynamic Island launcher",
+        hint: "Ctrl K", icon: "i-search", keys: "island launcher menu super control",
+        run: () => {
+          openPanel("launcher");
+          setStatus("✓ Opened Dynamic Island launcher");
+        }
+      },
+      {
+        label: () => isMuted ? "Unmute Dynamic Island audio" : "Mute Dynamic Island audio",
+        hint: "Media", icon: "i-vol", keys: "music audio mute unmute sound all caps playlist",
+        run: () => {
+          setMuted(!isMuted);
+          setStatus(isMuted ? "✓ Audio muted" : "✓ Audio unmuted");
+        }
+      },
+      {
+        label: "Download Atrium OS v0.1 ISO",
+        hint: "6.07 GiB", icon: "i-arrow", keys: "download iso v0.1 install image",
+        run: () => {
+          $("#download")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
+          setStatus("✓ Jumped to Atrium OS v0.1 ISO download");
+        }
+      },
+      {
+        label: "Switch to Atrium TVOS",
+        hint: "Placeholder", icon: "i-layers", keys: "tvos tv living room switch",
+        run: () => { location.href = "tvos/"; }
+      }
+    ];
+
+    let filtered = ACTIONS.slice(), sel = 0;
+    const renderCmds = () => {
+      const q = cmdInput.value.trim().toLowerCase();
+      filtered = ACTIONS.filter(a => {
+        const lbl = typeof a.label === "function" ? a.label() : a.label;
+        return !q || (lbl + " " + a.hint + " " + a.keys).toLowerCase().includes(q);
+      });
+      if (sel >= filtered.length) sel = Math.max(0, filtered.length - 1);
+      cmdList.innerHTML = "";
+      if (!filtered.length) {
+        cmdList.innerHTML = `<li class="cmd__empty">No matching action for “${q.replace(/[<>&]/g, "")}”</li>`;
+        return;
+      }
+      filtered.slice(0, 6).forEach((a, idx) => {
+        const li = document.createElement("li");
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "cmd__item" + (idx === sel ? " is-sel" : "");
+        b.setAttribute("role", "option");
+        b.setAttribute("aria-selected", idx === sel);
+        const lbl = typeof a.label === "function" ? a.label() : a.label;
+        b.innerHTML = `<svg><use href="#${a.icon}"/></svg><span>${lbl}</span><small>${a.hint}</small>`;
+        b.addEventListener("pointerenter", () => {
+          sel = idx;
+          $$(".cmd__item", cmdList).forEach((el, k) => el.classList.toggle("is-sel", k === sel));
+        });
+        b.addEventListener("click", () => { a.run(); renderCmds(); });
+        li.appendChild(b);
+        cmdList.appendChild(li);
+      });
+    };
+    cmdInput.addEventListener("input", () => { sel = 0; renderCmds(); });
+    cmdInput.addEventListener("keydown", e => {
+      const shown = Math.min(6, filtered.length);
+      if (e.key === "ArrowDown" && shown) { e.preventDefault(); sel = (sel + 1) % shown; renderCmds(); }
+      else if (e.key === "ArrowUp" && shown) { e.preventDefault(); sel = (sel - 1 + shown) % shown; renderCmds(); }
+      else if (e.key === "Enter" && filtered[sel]) { e.preventDefault(); filtered[sel].run(); renderCmds(); }
+    });
+    renderCmds();
+  }
+
+  // Copy SHA-256 checksum
+  $("#copySha")?.addEventListener("click", async () => {
+    const sha = $("#isoSha")?.textContent?.trim();
+    const btn = $("#copySha");
+    if (!sha || !btn) return;
+    try {
+      await navigator.clipboard.writeText(sha);
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = "Copy"; }, 1800);
+    } catch {
+      btn.textContent = "Select text";
+    }
+  });
 
   /* ───────────── init ───────────── */
   setTheme(root.dataset.theme, false);

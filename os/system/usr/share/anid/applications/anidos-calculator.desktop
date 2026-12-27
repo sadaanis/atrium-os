@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+GenericName=Standard, Scientific & Unit Calculator
+Comment=Standard, Scientific, and Unit Converter calculator synced with the Dynamic Island
+Exec=anidos-app calculator
+Icon=accessories-calculator
+Terminal=false
+Categories=Utility;Calculator;
+StartupWMClass=org.quickshell
+Keywords=Calculator;Math;Scientific;Converter;Units;AnidOS;

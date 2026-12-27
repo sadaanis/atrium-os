@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = limine
+Target = limine-entry-tool
+Target = limine-snapper-sync
+Target = linux*
+
+[Action]
+Description = Restoring silent Limine boot settings...
+When = PostTransaction
+Exec = /usr/lib/anid/anid-f6-boot --silence --force

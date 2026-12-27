@@ -1,0 +1,13 @@
+[Unit]
+Description=Atrium OS Restore Silent Limine Boot
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/anid/anid-f6-boot --silence
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

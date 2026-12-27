@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# AnidOS Standalone App Launcher
+set -euo pipefail
+
+APP="${1:-}"
+ARG="${2:-}"
+
+if [ -z "$APP" ]; then
+    echo "Usage: anidos-app <notes|tasks|calendar|taskmanager|camera|photos|calculator|weather|clock|shelly|appmanager|assistant> [arg]" >&2
+    exit 1
+fi
+
+if command -v qs &>/dev/null; then
+    if [ -n "$ARG" ]; then
+        qs ipc call app openAt "$APP" "$ARG" 2>/dev/null || true
+    else
+        qs ipc call app open "$APP" 2>/dev/null || true
+    fi
+fi

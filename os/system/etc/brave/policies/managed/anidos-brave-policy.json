@@ -1,0 +1,9 @@
+{
+  "HighEfficiencyModeEnabled": true,
+  "BackgroundModeEnabled": false,
+  "AutofillAddressEnabled": true,
+  "AutofillCreditCardEnabled": false,
+  "PasswordManagerEnabled": true,
+  "DefaultBrowserSettingEnabled": false,
+  "MetricsReportingEnabled": false
+}

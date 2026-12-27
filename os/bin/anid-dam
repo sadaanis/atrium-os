@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""AnidOS Darwin App Manager (DAM).
+
+Runs macOS .dmg disk images, .pkg installers, and .app bundles via a shared,
+memory-efficient VibeDarling / Darling container prefix and shows the required
+stability disclaimer before launch.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DARWIN_ROOT = Path(os.path.expanduser("~/.local/share/anid/dam/darling-root"))
+APPS_CACHE = Path(os.path.expanduser("~/.local/share/anid/dam/apps"))
+ICONS_DIR = Path(os.path.expanduser("~/.local/share/icons/hicolor/128x128/apps"))
+APPS_DIR = Path(os.path.expanduser("~/.local/share/applications"))
+
+
+def emit(stage: str, percent: int, message: str, done: bool = False, extra: dict | None = None) -> None:
+    payload = {"stage": stage, "percent": percent, "message": message, "done": done}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload), flush=True)
+
+
+def find_darling_bin() -> tuple[str, str]:
+    extra_paths = [
+        "/usr/local/bin/vibedarling",
+        "/usr/local/bin/darling",
+        "/opt/vibedarling/bin/vibedarling",
+        "/opt/vibedarling/bin/darling",
+        "/opt/darling/bin/darling",
+        os.path.expanduser("~/.local/bin/vibedarling"),
+        os.path.expanduser("~/.local/bin/darling"),
+        os.path.expanduser("~/.local/share/vibedarling/bin/darling"),
+    ]
+    for cand in ("vibedarling", "darling"):
+        p = shutil.which(cand)
+        if p:
+            return cand, p
+    for p in extra_paths:
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return os.path.basename(p), p
+    return "", ""
+
+
+def build_darling_env() -> dict:
+    DARWIN_ROOT.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["DPREFIX"] = str(DARWIN_ROOT)
+    # Forward live Wayland/X11 display so GUI macOS apps reach Hyprland/XWayland
+    if "DISPLAY" not in env or not env["DISPLAY"]:
+        if Path("/tmp/.X11-unix/X0").exists():
+            env["DISPLAY"] = ":0"
+    if "WAYLAND_DISPLAY" in os.environ:
+        env["WAYLAND_DISPLAY"] = os.environ["WAYLAND_DISPLAY"]
+    return env
+
+
+def inspect_darwin_file(filepath: Path) -> dict:
+    bin_name, bin_path = find_darling_bin()
+    ext = filepath.suffix.lower()
+    if filepath.is_dir() and ext == ".app":
+        fmt = "APP"
+    else:
+        fmt = ext.lstrip(".").upper() or "DMG"
+
+    info = {
+        "ok": True,
+        "manager": "dam",
+        "path": str(filepath),
+        "name": filepath.name,
+        "appName": filepath.stem,
+        "bundleId": "",
+        "version": "",
+        "format": fmt,
+        "arch": "unknown",
+        "compatible": True,
+        "sizeBytes": filepath.stat().st_size if filepath.is_file() else 0,
+        "runtimeName": bin_name or "vibedarling (not installed)",
+        "runtimeInstalled": bool(bin_path),
+        "disclaimer": "Disclaimer: Darling / VibeDarling is experimental. Intel (x86_64) or Universal macOS apps work best.",
+    }
+
+    if fmt == "APP":
+        exe = find_app_executable(filepath)
+        arch, compat = inspect_macho_arch(exe)
+        info["arch"] = arch
+        info["compatible"] = compat
+        if (filepath / "Contents/Info.plist").is_file():
+            try:
+                pl = plistlib.loads((filepath / "Contents/Info.plist").read_bytes())
+                info["appName"] = pl.get("CFBundleDisplayName") or pl.get("CFBundleName") or info["appName"]
+                info["bundleId"] = pl.get("CFBundleIdentifier") or ""
+                info["version"] = pl.get("CFBundleShortVersionString") or pl.get("CFBundleVersion") or ""
+            except Exception:
+                pass
+    elif ext == ".dmg" and shutil.which("bsdtar"):
+        try:
+            r = subprocess.run(["bsdtar", "-tf", str(filepath)], capture_output=True, text=True, timeout=6)
+            for line in r.stdout.splitlines():
+                if ".app/" in line:
+                    app_part = line.split(".app/", 1)[0]
+                    info["appName"] = os.path.basename(app_part)
+                    break
+        except Exception:
+            pass
+    elif ext == ".pkg" and shutil.which("bsdtar"):
+        try:
+            r = subprocess.run(["bsdtar", "-tf", str(filepath)], capture_output=True, text=True, timeout=6)
+            if "Distribution" in r.stdout:
+                info["appName"] = f"{filepath.stem} (macOS Installer)"
+        except Exception:
+            pass
+
+    return info
+
+
+def extract_app_from_dmg(dmg_path: Path, target_dir: Path) -> Path | None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    # Prefer fast user-space extraction without loop mounts (7z or bsdtar)
+    for tool_cmd in (
+        ["7z", "x", "-y", f"-o{target_dir}", str(dmg_path)] if shutil.which("7z") else None,
+        ["bsdtar", "-xf", str(dmg_path), "-C", str(target_dir)] if shutil.which("bsdtar") else None,
+    ):
+        if tool_cmd:
+            res = subprocess.run(tool_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+            apps = sorted(target_dir.rglob("*.app"))
+            if apps:
+                return apps[0]
+            # Try unpacking HFS/APFS image inside DMG if 7z left .hfs/.apfs
+            imgs = list(target_dir.glob("*.hfs*")) + list(target_dir.glob("*.img"))
+            for img in imgs:
+                sub = target_dir / "_inner"
+                sub.mkdir(exist_ok=True)
+                subprocess.run([tool_cmd[0], *tool_cmd[1:-1], str(img)] if tool_cmd[0] == "bsdtar"
+                               else ["7z", "x", "-y", f"-o{sub}", str(img)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+                apps = sorted(sub.rglob("*.app"))
+                if apps:
+                    return apps[0]
+    return None
+
+
+def find_app_executable(app_bundle: Path) -> Path | None:
+    macos_dir = app_bundle / "Contents/MacOS"
+    plist_file = app_bundle / "Contents/Info.plist"
+    if plist_file.is_file():
+        try:
+            pl = plistlib.loads(plist_file.read_bytes())
+            exe_name = pl.get("CFBundleExecutable")
+            if exe_name and (macos_dir / exe_name).is_file():
+                return macos_dir / exe_name
+        except Exception:
+            pass
+    if macos_dir.is_dir():
+        for cand in macos_dir.iterdir():
+            if cand.is_file():
+                return cand
+    return None
+
+
+def inspect_macho_arch(exe_path: Path | None) -> tuple[str, bool]:
+    """Detect Mach-O CPU architecture (x86_64 vs arm64 vs universal)."""
+    import struct
+    if not exe_path or not exe_path.is_file():
+        return "unknown", True
+    try:
+        hdr = exe_path.read_bytes()[:64]
+        if len(hdr) < 8:
+            return "unknown", True
+        magic_le = struct.unpack("<I", hdr[:4])[0]
+        magic_be = struct.unpack(">I", hdr[:4])[0]
+        if magic_le == 0xFEEDFACF:
+            cpu = struct.unpack("<I", hdr[4:8])[0]
+            if cpu == 0x01000007:
+                return "x86_64", True
+            if cpu == 0x0100000C:
+                return "arm64", False
+            return "other", False
+        if magic_be == 0xCAFEBABE:
+            nfat = struct.unpack(">I", hdr[4:8])[0]
+            has_x86 = False
+            has_arm = False
+            for i in range(min(nfat, 4)):
+                off = 8 + i * 20
+                if off + 4 <= len(hdr):
+                    cpu = struct.unpack(">I", hdr[off:off + 4])[0]
+                    if cpu == 0x01000007:
+                        has_x86 = True
+                    elif cpu == 0x0100000C:
+                        has_arm = True
+            if has_x86 and has_arm:
+                return "universal", True
+            if has_x86:
+                return "x86_64", True
+            if has_arm:
+                return "arm64", False
+    except Exception:
+        pass
+    return "unknown", True
+
+
+def install_app_bundle(app_path: Path) -> dict:
+    """Copy a macOS .app bundle into Darling /Applications, extract .icns, and register .desktop."""
+    apps_root = DARWIN_ROOT / "Applications"
+    apps_root.mkdir(parents=True, exist_ok=True)
+    ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = apps_root / app_path.name
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(app_path, dest, symlinks=True)
+    app_name = app_path.stem
+    slug = re.sub(r"[^a-z0-9]+", "-", app_name.lower()).strip("-") or "app"
+    icon_name = "applications-other"
+    res_dir = dest / "Contents/Resources"
+    if res_dir.is_dir():
+        icns_files = sorted(res_dir.glob("*.icns"))
+        if icns_files and shutil.which("magick"):
+            out_png = ICONS_DIR / f"anid-dam-{slug}.png"
+            subprocess.run(["magick", f"{icns_files[0]}[0]", "-resize", "128x128", str(out_png)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if out_png.is_file():
+                icon_name = str(out_png)
+    desk = APPS_DIR / f"anid-dam-{slug}.desktop"
+    desk.write_text(
+        f"[Desktop Entry]\nType=Application\nName={app_name}\nComment=macOS app via Atrium DAM (Darling)\n"
+        f"Exec={os.path.expanduser('~/.local/bin/anid-dam')} --launch \"{dest}\"\n"
+        f"Icon={icon_name}\nTerminal=false\nCategories=Utility;\n",
+        encoding="utf-8",
+    )
+    return {"ok": True, "installedPath": str(dest), "desktop": str(desk), "name": app_name}
+
+
+def launch_and_probe(bin_path: str, inner_exec: str, env: dict, label: str) -> int:
+    """Launch a Mach-O executable inside Darling and verify it doesn't abort immediately."""
+    import time
+    log_file = Path(tempfile.gettempdir()) / f"anid-dam-launch-{os.getpid()}.log"
+    with open(log_file, "w+", encoding="utf-8", errors="replace") as lf:
+        proc = subprocess.Popen(
+            [bin_path, "shell", inner_exec],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=lf,
+            stderr=lf,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 1.8
+        rc = None
+        while time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                break
+            time.sleep(0.15)
+
+    if rc is not None and rc != 0:
+        err_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
+        missing_fw = ""
+        missing_sym = ""
+        bad_cpu = "Bad CPU type" in err_text
+        for line in err_text.splitlines():
+            if "Library not loaded:" in line and not missing_fw:
+                missing_fw = line.split("Library not loaded:", 1)[1].strip()
+            if "Symbol not found:" in line and not missing_sym:
+                missing_sym = line.split("Symbol not found:", 1)[1].strip()
+        if bad_cpu:
+            emit("error", 100, f"{label} is an Apple Silicon (arm64) binary — Darling requires an Intel x86_64 or Universal macOS build.", done=True)
+        elif missing_sym:
+            emit("error", 100, f"{label} could not start — missing macOS symbol ({missing_sym}) in VibeDarling.", done=True)
+        elif missing_fw:
+            emit(
+                "error",
+                100,
+                f"{label} could not start — missing Darling framework ({os.path.basename(missing_fw)}). Darling only supports simpler macOS / AppKit apps.",
+                done=True,
+            )
+        else:
+            snippet = " ".join(err_text.strip().splitlines()[:3])[:200] or f"exit code {rc}"
+            emit("error", 100, f"{label} crashed on launch ({snippet})", done=True)
+        return rc
+
+    emit("done", 100, f"Running {label} via {os.path.basename(bin_path)}", done=True)
+    return 0
+
+
+def run_darwin_file(filepath: Path, bin_path: str) -> int:
+    env = build_darling_env()
+    ext = filepath.suffix.lower()
+
+    if filepath.is_dir() and ext == ".app":
+        emit("launch", 60, f"Launching {filepath.name} in shared VibeDarling prefix…")
+        exe = find_app_executable(filepath)
+        if not exe:
+            emit("error", 70, "No Mach-O executable found inside .app bundle", done=True)
+            return 1
+        apps_dest = DARWIN_ROOT / "Applications" / filepath.name
+        DARWIN_ROOT.joinpath("Applications").mkdir(parents=True, exist_ok=True)
+        if not apps_dest.exists():
+            subprocess.run(["cp", "-a", "--reflink=auto", str(filepath), str(apps_dest)], check=False)
+        dest_exe = apps_dest / exe.relative_to(filepath)
+        rel_in_root = "/" + str(dest_exe.relative_to(DARWIN_ROOT))
+        return launch_and_probe(bin_path, rel_in_root, env, filepath.stem)
+
+    if ext == ".dmg":
+        emit("extract", 35, "Extracting macOS disk image cleanly (shared cache)…")
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", filepath.stem).strip("-")
+        cache_dest = APPS_CACHE / slug
+        app_bundle = extract_app_from_dmg(filepath, cache_dest)
+        if app_bundle:
+            emit("stage", 65, f"Staging {app_bundle.name} into shared Darling Applications…")
+            apps_dir_root = DARWIN_ROOT / "Applications"
+            apps_dir_root.mkdir(parents=True, exist_ok=True)
+            dest_bundle = apps_dir_root / app_bundle.name
+            if not dest_bundle.exists():
+                subprocess.run(["cp", "-a", "--reflink=auto", str(app_bundle), str(dest_bundle)], check=False)
+            exe = find_app_executable(dest_bundle)
+            if exe:
+                inner_exec = "/" + str(exe.relative_to(DARWIN_ROOT))
+                emit("launch", 90, f"Launching {app_bundle.name} via {os.path.basename(bin_path)}…")
+                return launch_and_probe(bin_path, inner_exec, env, app_bundle.name)
+        # Fallback: ask Darling shell directly with hdiutil (translated host path)
+        emit("launch", 80, "Attaching DMG inside Darling container…")
+        vroot_path = f"/Volumes/SystemRoot{filepath}"
+        cmd = f'hdiutil attach "{vroot_path}" && echo "Press Enter to close..." && read _'
+        if shutil.which("kitty"):
+            subprocess.Popen(["kitty", "--title", f"Anid DAM: {filepath.name}", "-e", bin_path, "shell", "-c", cmd],
+                             env=env, start_new_session=True)
+            emit("done", 100, "Opened DMG inside VibeDarling shell", done=True)
+            return 0
+        emit("error", 90, "Could not extract .app bundle from DMG", done=True)
+        return 1
+
+    if ext == ".pkg":
+        emit("install", 55, "Installing .pkg into shared Darling root…")
+        before = set((DARWIN_ROOT / "Applications").glob("*.app")) if (DARWIN_ROOT / "Applications").is_dir() else set()
+        r = subprocess.run([bin_path, "shell", "installer", "-pkg", str(filepath), "-target", "/"],
+                           env=env, capture_output=True, text=True, timeout=180)
+        after = set((DARWIN_ROOT / "Applications").glob("*.app")) if (DARWIN_ROOT / "Applications").is_dir() else set()
+        new_apps = sorted(after - before)
+        if new_apps:
+            exe = find_app_executable(new_apps[0])
+            if exe:
+                inner_exec = "/" + str(exe.relative_to(DARWIN_ROOT))
+                subprocess.Popen([bin_path, "shell", inner_exec], env=env, start_new_session=True)
+                emit("done", 100, f"Installed and launched {new_apps[0].name}", done=True)
+                return 0
+        if r.returncode == 0:
+            emit("done", 100, f"Installed {filepath.name} into Darling root", done=True)
+            return 0
+        emit("error", 85, f"Darling installer returned code {r.returncode}", done=True)
+        return r.returncode
+
+    emit("error", 0, f"Unsupported macOS file type: {ext}", done=True)
+    return 1
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="anid-dam", description="AnidOS Darwin App Manager (VibeDarling)")
+    parser.add_argument("file", nargs="?", help="macOS .dmg, .pkg, or .app")
+    parser.add_argument("--inspect", action="store_true")
+    parser.add_argument("--run", action="store_true")
+    parser.add_argument("--install-app", action="store_true", help="Copy .app bundle into Darling /Applications & register .desktop")
+    parser.add_argument("--launch", metavar="APP_PATH", help="Launch an installed .app bundle")
+    parser.add_argument("--setup-runtime", action="store_true")
+    parser.add_argument("--shutdown", action="store_true", help="Reclaim Darling background memory")
+    args = parser.parse_args()
+
+    if args.launch:
+        bin_name, bin_path = find_darling_bin()
+        if not bin_path:
+            print(json.dumps({"ok": False, "error": "Darling not installed"}))
+            sys.exit(1)
+        sys.exit(run_darwin_file(Path(args.launch).expanduser().resolve(), bin_path))
+
+    if args.shutdown:
+        bin_name, bin_path = find_darling_bin()
+        if bin_path:
+            subprocess.run([bin_path, "shutdown"], env=build_darling_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+
+    if args.setup_runtime:
+        emit("setup", 20, "Opening VibeDarling runtime installer terminal…")
+        if shutil.which("kitty"):
+            script = (
+                "echo '=== Atrium OS Darwin Runtime Setup (VibeDarling / Darling) ==='; "
+                "SRC_CACHE=\"$HOME/.cache/vibedarling-src\"; BLD_CACHE=\"$HOME/.cache/vibedarling-build\"; "
+                "if [ ! -d \"$SRC_CACHE/.git\" ]; then git clone --depth 1 --recurse-submodules --shallow-submodules -j 8 https://github.com/VibeDarling/darling.git \"$SRC_CACHE\"; fi && "
+                "cmake -B \"$BLD_CACHE\" -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/vibedarling \"$SRC_CACHE\" && "
+                "cmake --build \"$BLD_CACHE\" -j \"$(nproc)\" && "
+                "pkexec cmake --install \"$BLD_CACHE\" && "
+                "pkexec ln -sf /opt/vibedarling/bin/darling /usr/local/bin/darling && "
+                "pkexec ln -sf /opt/vibedarling/bin/darling /usr/local/bin/vibedarling; "
+                "echo 'Done — press Enter to close'; read _"
+            )
+            subprocess.Popen(["kitty", "--title", "Anid DAM: VibeDarling Setup", "-e", "sh", "-c", script], start_new_session=True)
+        emit("done", 100, "Started VibeDarling setup terminal", done=True)
+        return
+
+    if not args.file:
+        parser.print_help()
+        sys.exit(1)
+
+    filepath = Path(args.file).expanduser().resolve()
+    if not filepath.exists():
+        print(json.dumps({"ok": False, "error": f"File not found: {filepath}"}), file=sys.stderr)
+        sys.exit(1)
+
+    if args.inspect:
+        print(json.dumps(inspect_darwin_file(filepath)))
+        return
+
+    if args.install_app:
+        if filepath.is_dir() and filepath.suffix.lower() == ".app":
+            res = install_app_bundle(filepath)
+            print(json.dumps(res))
+            return
+        # Extract .app from .dmg first if needed
+        if filepath.suffix.lower() == ".dmg" and shutil.which("bsdtar"):
+            stage = APPS_CACHE / filepath.stem
+            if stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)
+            stage.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["bsdtar", "-xf", str(filepath), "-C", str(stage)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            apps_found = list(stage.rglob("*.app"))
+            if apps_found:
+                res = install_app_bundle(apps_found[0])
+                print(json.dumps(res))
+                return
+        print(json.dumps({"ok": False, "error": "No .app bundle found to install"}))
+        sys.exit(1)
+
+    if args.run:
+        bin_name, bin_path = find_darling_bin()
+        if not bin_path:
+            emit("error", 0, "Neither vibedarling nor darling is installed. Click 'Install Runtime' first.", done=True)
+            sys.exit(1)
+        sys.exit(run_darwin_file(filepath, bin_path))
+
+    # Default: always open DAM GUI card with disclaimer + Run button
+    if shutil.which("qs"):
+        res = subprocess.run(["qs", "ipc", "call", "runner", "open", "dam", str(filepath)], capture_output=True, text=True)
+        if res.returncode == 0:
+            return
+    print("Install/run macOS packages via AnidOS Quickshell UI or `anid-dam --run <file>`", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

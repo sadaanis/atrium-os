@@ -1,0 +1,11 @@
+[Unit]
+Description=Atrium OS Hardware Power Management Tuning
+After=multi-user.target power-profiles-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/anid/anidos-power-tune --boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

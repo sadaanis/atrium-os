@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://atrium.sadaani.com">
-  <img src=".github/assets/banner.svg" alt="Atrium OS — A desktop that feels alive." width="100%" />
+  <img src=".github/assets/banner.svg" alt="Atrium OS — A desktop with superpowers." width="100%" />
 </a>
 
 <br /><br />
@@ -20,13 +20,15 @@
   Linux, Windows, Android, and macOS binaries.
 </p>
 
-<a href="https://atrium.sadaani.com"><strong>Explore the interactive site →</strong></a>
+<a href="https://atrium.sadaani.com"><strong>Explore the site →</strong></a>
+&nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#download-v01">Download v0.1 ISO</a>
+&nbsp;&nbsp;·&nbsp;&nbsp;
+<a href="#source-code">Source Code</a>
 &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="#desktop-presets">Desktop Presets</a>
 &nbsp;&nbsp;·&nbsp;&nbsp;
 <a href="#twelve-first-party-apps">Built-In Apps</a>
-&nbsp;&nbsp;·&nbsp;&nbsp;
-<a href="#iso-status">ISO Status</a>
 
 </div>
 
@@ -114,11 +116,29 @@ Every first-party app is native Qt Quick / QML, shares the active material, ship
 
 ---
 
-## ISO Status
+## Source Code
 
-> **Early Preview** — `AnidOS-v1.0-x86_64.iso` (~6.1 GB, generic `x86_64-v1` + `linux-lts`, Btrfs + Limine).
+The Atrium OS v0.1 source tree lives right in [`os/`](os/):
+
+| Directory | Contents |
+| :--- | :--- |
+| [`os/quickshell/`](os/quickshell/) | Native Qt 6 / QML shell, Dynamic Island, 12 first-party apps &amp; Rust `anid-sysd` daemon source |
+| [`os/hypr/`](os/hypr/) | Hyprland Lua compositor configuration, presets &amp; window rules |
+| [`os/system/`](os/system/) | Native Qt/QML installer, systemd units, branding, modprobe &amp; boot configs |
+| [`os/bin/`](os/bin/) | Helper scripts and compatibility wrappers (LAM / WAM / MAM / DAM) |
+| [`os/applications/`](os/applications/) | `.desktop` entries for first-party apps |
+| [`os/icons/`](os/icons/) &amp; [`os/configs/`](os/configs/) | Icon assets &amp; GTK / btop / cava / libjamesdsp configs |
+
+---
+
+## Download v0.1
+
+> **Atrium OS v0.1** (`x86_64` · UEFI · Live + Native Qt/QML Installer · Btrfs + Limine)
 >
-> Because GitHub Releases caps single release assets at **2 GB**, the full ISO image is hosted outside GitHub Releases. Watch this repository and **[atrium.sadaani.com](https://atrium.sadaani.com)** for mirror links and SHA-256 checksums.
+> - **ISO:** [`AtriumOS-v0.1-x86_64.iso`](https://atrium.sadaani.com/downloads/AtriumOS-v0.1-x86_64.iso) (`6.07 GiB` / `6,522,163,200` bytes, served over Cloudflare Tunnel with HTTP Range resume support)
+> - **SHA-256:** `1ee6e16f3eaf717ead78a64e1ec55514c4015352e77517c0ed6fc15b48669de9` ([`.sha256`](https://atrium.sadaani.com/downloads/AtriumOS-v0.1-x86_64.iso.sha256))
+>
+> GitHub Releases caps single files at **2 GB**, so the full ISO is mirrored directly via Cloudflare Tunnel at **[atrium.sadaani.com/#download](https://atrium.sadaani.com/#download)**.
 
 ---
 

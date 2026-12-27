@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+GenericName=System & Process Monitor
+Comment=System overview, Processes, Performance graphs, Startup apps, and Services
+Exec=anidos-app taskmanager
+Icon=system-monitor
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=org.quickshell
+Keywords=Task;Manager;Processes;CPU;Memory;Disk;Network;GPU;Startup;Services;Systemd;AnidOS;

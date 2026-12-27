@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Photos
+GenericName=Atrium Photos & Videos Studio
+Comment=View, inspect, and edit photos and videos across Atrium OS
+Exec=anidos-app photos %U
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-photos.png
+Terminal=false
+Categories=Graphics;Photography;Video;AudioVideo;Viewer;
+MimeType=image/png;image/jpeg;image/jpg;image/webp;image/gif;image/bmp;image/avif;image/heic;image/heif;image/tiff;image/svg+xml;image/jxl;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/x-m4v;video/mp2t;
+StartupWMClass=org.quickshell
+Keywords=Photos;Videos;Gallery;Pictures;Images;Editor;Albums;Camera;Atrium;

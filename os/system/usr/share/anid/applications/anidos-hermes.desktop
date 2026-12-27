@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hermes Agent
+NoDisplay=true
+Exec=anidos-app assistant
+Icon=assistant
+Terminal=false

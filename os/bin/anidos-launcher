@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# AnidOS App Launcher router — opens Walker or falls back gracefully.
+set -euo pipefail
+
+SETTINGS_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/quickshell/settings.json"
+BACKEND="${1:-}"
+
+if [ -z "$BACKEND" ] && [ -f "$SETTINGS_FILE" ]; then
+    BACKEND="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("launcherBackend","quickshell"))' "$SETTINGS_FILE" 2>/dev/null || echo "quickshell")"
+fi
+
+if [ "$BACKEND" = "walker" ]; then
+    if command -v walker >/dev/null 2>&1; then
+        # Toggle off if Walker is already visible
+        if pkill -x walker >/dev/null 2>&1; then
+            exit 0
+        fi
+        # Ensure Elephant provider daemon is running when installed (Walker 2.x)
+        if command -v elephant >/dev/null 2>&1 && ! pgrep -x elephant >/dev/null 2>&1; then
+            nohup elephant >/dev/null 2>&1 &
+            sleep 0.25
+        fi
+        exec walker
+    else
+        MSG="Install Walker: yay -S walker elephant-bin elephant-desktopapplications-bin"
+        if command -v qs >/dev/null 2>&1; then
+            qs ipc call osd say "$MSG" "󰍉" >/dev/null 2>&1 || true
+        fi
+        command -v notify-send >/dev/null 2>&1 && notify-send "Walker Launcher Missing" "$MSG" || true
+        exit 0
+    fi
+fi
+
+if command -v qs >/dev/null 2>&1; then
+    qs ipc call panel open launcher >/dev/null 2>&1 || true
+fi

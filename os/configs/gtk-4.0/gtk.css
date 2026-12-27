@@ -1,0 +1,156 @@
+/* Written by theme_manager.py on every palette push. */
+/* Anything put here by hand is lost on the next one. */
+
+@define-color theme_bg_color #f2f4f8;
+@define-color theme_fg_color #121318;
+@define-color theme_base_color #f2f4f8;
+@define-color theme_text_color #121318;
+@define-color theme_selected_bg_color #318EAE;
+@define-color theme_selected_fg_color #ffffff;
+@define-color insensitive_bg_color #f2f4f8;
+@define-color insensitive_fg_color #474b57;
+@define-color insensitive_base_color #f2f4f8;
+@define-color theme_unfocused_bg_color #f2f4f8;
+@define-color theme_unfocused_fg_color #474b57;
+@define-color theme_unfocused_base_color #f2f4f8;
+@define-color theme_unfocused_text_color #121318;
+@define-color theme_unfocused_selected_bg_color #318EAE;
+@define-color theme_unfocused_selected_fg_color #ffffff;
+@define-color window_bg_color rgba(242, 245, 252, 0.78);
+@define-color window_fg_color #121318;
+@define-color view_bg_color transparent;
+@define-color view_fg_color #121318;
+@define-color headerbar_bg_color rgba(242, 245, 252, 0.52);
+@define-color headerbar_fg_color #121318;
+@define-color headerbar_border_color rgba(0, 0, 0, 0.12);
+@define-color headerbar_backdrop_color rgba(242, 245, 252, 0.78);
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.12);
+@define-color popover_bg_color rgba(255, 255, 255, 0.90);
+@define-color popover_fg_color #121318;
+@define-color card_bg_color rgba(242, 245, 252, 0.54);
+@define-color card_fg_color #121318;
+@define-color dialog_bg_color rgba(255, 255, 255, 0.90);
+@define-color dialog_fg_color #121318;
+@define-color sidebar_bg_color rgba(242, 245, 252, 0.44);
+@define-color sidebar_fg_color #121318;
+@define-color sidebar_border_color rgba(0, 0, 0, 0.12);
+@define-color sidebar_backdrop_color rgba(242, 245, 252, 0.78);
+@define-color secondary_sidebar_bg_color rgba(242, 245, 252, 0.44);
+@define-color secondary_sidebar_fg_color #121318;
+@define-color accent_color #297792;
+@define-color accent_bg_color #318EAE;
+@define-color accent_fg_color #ffffff;
+@define-color destructive_color #d8164c;
+@define-color destructive_bg_color #f38ba8;
+@define-color destructive_fg_color #ffffff;
+@define-color success_color #2c7e25;
+@define-color success_bg_color #a6e3a1;
+@define-color success_fg_color #ffffff;
+@define-color warning_color #8e650a;
+@define-color warning_bg_color #f9e2af;
+@define-color warning_fg_color #ffffff;
+@define-color error_color #d8164c;
+@define-color error_bg_color #f38ba8;
+@define-color error_fg_color #ffffff;
+@define-color borders #cfd4df;
+@define-color unfocused_borders #cfd4df;
+
+@define-color window_fg_color_muted #474b57;
+
+
+window.background, dialog.background, messagedialog.background,
+window.csd, window.solid-csd {
+    background-color: @window_bg_color;
+    color: @window_fg_color;
+}
+
+/* Let Hyprland and Hyprbars own the outer window rounding cleanly without CSD corner gaps. */
+:root, window, window.csd, window.solid-csd {
+    --window-radius: 0px;
+}
+
+window, window.csd, window.solid-csd, window.background,
+dialog.background, messagedialog.background, headerbar, .titlebar,
+navigation-split-view, leaflet, overlay-split-view {
+    border-radius: 0;
+}
+
+window.csd, window.solid-csd, window.csd:backdrop {
+    box-shadow: none;
+    outline: none;
+    margin: 0;
+}
+
+headerbar {
+    box-shadow: none;
+    outline: none;
+}
+
+scrolledwindow, viewport, stack, flowbox, gridview, listview, list,
+.view, .nautilus-grid-view, .nautilus-list-view {
+    background-color: @view_bg_color;
+    color: @view_fg_color;
+}
+
+.card, .boxed-list, .pkg-card, .utility-row {
+    background-color: rgba(242, 245, 252, 0.54);
+    color: @window_fg_color;
+    border-color: rgba(0, 0, 0, 0.12);
+}
+
+.sidebar, .navigation-sidebar {
+    background-color: @sidebar_bg_color;
+    color: @sidebar_fg_color;
+}
+
+headerbar {
+    background-color: @headerbar_bg_color;
+    color: @headerbar_fg_color;
+    border-color: @headerbar_border_color;
+}
+
+entry, textview, spinbutton {
+    background-color: rgba(242, 245, 252, 0.54);
+    color: @window_fg_color;
+    border-color: rgba(0, 0, 0, 0.12);
+}
+
+/* Keep popup/popover outer wrappers transparent so arrow/shadow padding never shows an opaque box. */
+popover, popover.background, popover.menu, window.popup, window.csd.popup {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+popover > contents, popover > arrow,
+popover.menu > contents, popover.menu > arrow {
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border-color: rgba(0, 0, 0, 0.12);
+}
+
+popover > contents {
+    box-shadow: none;
+}
+
+popover scrolledwindow, popover viewport, popover stack,
+popover listview, popover list {
+    background-color: transparent;
+}
+
+tooltip, tooltip.background {
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border-color: #cfd4df;
+    box-shadow: none;
+}
+
+button {
+    color: @window_fg_color;
+}
+
+button:hover {
+    background-color: #e4e8f0;
+}
+
+@import url("nautilus-custom.css");

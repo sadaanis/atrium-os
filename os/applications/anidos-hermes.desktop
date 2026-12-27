@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hermes Agent
+NoDisplay=true
+Exec=anidos-app assistant
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-assistant.png
+Terminal=false

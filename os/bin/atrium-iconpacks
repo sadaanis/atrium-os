@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+atrium-iconpacks — List, apply, and import desktop icon packs for Atrium OS.
+Commands:
+  list                 JSON list of installed icon themes + current active theme
+  apply <theme-name>   Apply icon theme via gsettings, GTK3/4 settings.ini, and icon cache
+  import               Open file dialog for .tar.gz/.tar.xz/.tar.bz2/.zip pack and install to ~/.local/share/icons
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+from configparser import ConfigParser
+from pathlib import Path
+
+USER_ICONS = Path.home() / ".local" / "share" / "icons"
+SYS_ICONS = Path("/usr/share/icons")
+GTK_FILES = (
+    Path.home() / ".config" / "gtk-3.0" / "settings.ini",
+    Path.home() / ".config" / "gtk-4.0" / "settings.ini",
+)
+SKIP_NAMES = {"default", "hicolor", "locolor", "atrium-icons", "atrium-icons-light"}
+
+
+def get_current() -> str:
+    try:
+        r = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "icon-theme"],
+            capture_output=True, text=True, timeout=3,
+        )
+        if r.returncode == 0:
+            val = r.stdout.strip().strip("'\"")
+            if val:
+                return val
+    except Exception:
+        pass
+    for gf in GTK_FILES:
+        if gf.is_file():
+            cp = ConfigParser()
+            try:
+                cp.read(gf)
+                val = cp.get("Settings", "gtk-icon-theme-name", fallback="").strip()
+                if val:
+                    return val
+            except Exception:
+                pass
+    return "Papirus-Dark"
+
+
+def list_packs() -> dict:
+    current = get_current()
+    packs = {}
+    for root in (USER_ICONS, SYS_ICONS):
+        if not root.is_dir():
+            continue
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir():
+                continue
+            name = entry.name
+            if name in SKIP_NAMES or name.startswith(".") or name in packs:
+                continue
+            idx = entry / "index.theme"
+            if not idx.is_file():
+                continue
+            # Filter out cursor-only themes (must have Directories= or apps/places folders)
+            try:
+                txt = idx.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            if "Directories=" not in txt:
+                continue
+            disp = name
+            m = re.search(r"^Name=(.+)$", txt, re.MULTILINE)
+            if m:
+                disp = m.group(1).strip()
+            packs[name] = {
+                "id": name,
+                "name": disp,
+                "path": str(entry),
+                "user": root == USER_ICONS,
+                "active": name == current,
+            }
+    return {"ok": True, "current": current, "packs": list(packs.values())}
+
+
+def apply_pack(name: str) -> dict:
+    if not name:
+        return {"ok": False, "error": "Missing icon theme name"}
+    try:
+        subprocess.run(
+            ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", name],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        pass
+    for gf in GTK_FILES:
+        gf.parent.mkdir(parents=True, exist_ok=True)
+        txt = gf.read_text(encoding="utf-8", errors="ignore") if gf.is_file() else "[Settings]\n"
+        if re.search(r"^gtk-icon-theme-name=.*$", txt, re.MULTILINE):
+            txt = re.sub(r"^gtk-icon-theme-name=.*$", f"gtk-icon-theme-name={name}", txt, flags=re.MULTILINE)
+        elif "[Settings]" in txt:
+            txt = txt.replace("[Settings]", f"[Settings]\ngtk-icon-theme-name={name}", 1)
+        else:
+            txt = f"[Settings]\ngtk-icon-theme-name={name}\n" + txt
+        gf.write_text(txt, encoding="utf-8")
+    # Write Quickshell/Qt icon hint file
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "quickshell"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "icon-theme").write_text(name + "\n", encoding="utf-8")
+    return {"ok": True, "current": name}
+
+
+def import_pack() -> dict:
+    USER_ICONS.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(
+            [
+                "zenity", "--file-selection",
+                "--title=Import Icon Pack (.tar.gz, .tar.xz, .zip)",
+                "--file-filter=Icon Pack Archives | *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.zip",
+            ],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0 or not r.stdout.strip():
+            return {"ok": False, "cancelled": True}
+        src = Path(r.stdout.strip())
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    dest_real = USER_ICONS.resolve()
+    installed = []
+    try:
+        if src.suffix.lower() == ".zip":
+            with zipfile.ZipFile(src, "r") as zf:
+                for m in zf.infolist():
+                    t = (USER_ICONS / m.filename).resolve()
+                    if t != dest_real and dest_real not in t.parents:
+                        return {"ok": False, "error": f"Unsafe path in archive: {m.filename}"}
+                top = {m.filename.split("/", 1)[0] for m in zf.infolist() if m.filename and not m.filename.startswith("__MACOSX")}
+                zf.extractall(USER_ICONS)
+                installed = sorted(t for t in top if (USER_ICONS / t / "index.theme").is_file())
+        else:
+            with tarfile.open(src, "r:*") as tf:
+                for m in tf.getmembers():
+                    t = (USER_ICONS / m.name).resolve()
+                    if t != dest_real and dest_real not in t.parents:
+                        return {"ok": False, "error": f"Unsafe path in archive: {m.name}"}
+                top = {m.name.lstrip("./").split("/", 1)[0] for m in tf.getmembers() if m.name}
+                tf.extractall(USER_ICONS)
+                installed = sorted(t for t in top if (USER_ICONS / t / "index.theme").is_file())
+    except Exception as exc:
+        return {"ok": False, "error": f"Archive extraction failed: {exc}"}
+
+    for name in installed:
+        if shutil.which("gtk-update-icon-cache"):
+            subprocess.run(["gtk-update-icon-cache", "-f", "-t", str(USER_ICONS / name)], capture_output=True)
+    if installed:
+        apply_pack(installed[0])
+    return {"ok": True, "installed": installed, "current": installed[0] if installed else get_current()}
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
+    if cmd == "list":
+        print(json.dumps(list_packs()))
+    elif cmd == "apply" and len(sys.argv) > 2:
+        print(json.dumps(apply_pack(sys.argv[2])))
+    elif cmd == "import":
+        print(json.dumps(import_pack()))
+    else:
+        print(json.dumps({"ok": False, "error": f"Unknown command: {cmd}"}))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

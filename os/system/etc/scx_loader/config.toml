@@ -1,0 +1,12 @@
+# Atrium OS sched_ext Scheduler Configuration
+default_sched = "scx_lavd"
+mode = "auto"
+
+[schedulers.scx_lavd]
+args = ["--autopilot"]
+
+[schedulers.scx_bpfland]
+args = []
+
+[schedulers.scx_rusty]
+args = []

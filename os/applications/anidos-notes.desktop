@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Notes & To-Do
+GenericName=Notes, Markdown Editor and Task Board
+Comment=Atrium OS Notes, Markdown Editor (.md/.txt) and To-Do Board synced with the Island
+Exec=anidos-app notes %f
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-notes.png
+Terminal=false
+MimeType=text/plain;text/markdown;text/x-markdown;
+Categories=Office;Utility;TextEditor;
+StartupWMClass=org.quickshell
+Keywords=Notes;Markdown;Text;Editor;Todo;Tasks;Kanban;Board;Sticky;Reminders;Atrium OS;

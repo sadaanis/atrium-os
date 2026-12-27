@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Anid Mobile App Manager
+Exec=anid-mam %f
+Icon=applications-other
+NoDisplay=true
+Terminal=false
+MimeType=application/vnd.android.package-archive;application/x-xapk;application/x-android-obb;

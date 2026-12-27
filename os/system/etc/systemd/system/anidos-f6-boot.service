@@ -1,0 +1,15 @@
+[Unit]
+Description=Atrium OS Early F6 Limine Menu Listener
+DefaultDependencies=no
+After=systemd-udevd.service local-fs.target
+Before=display-manager.service getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/anid/anid-f6-boot --daemon --pidfile /run/anid-f6-sys.pid --max-secs 35
+Restart=no
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

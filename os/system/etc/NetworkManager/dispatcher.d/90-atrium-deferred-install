@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Atrium OS NetworkManager Dispatcher: auto-install deferred apps on first Wi-Fi connect
+IFACE="${1:-}"
+ACTION="${2:-}"
+
+case "$ACTION" in
+    up|connectivity-change)
+        if [ -s /var/lib/atrium/deferred-apps.list ] || [ -s /var/lib/anid/deferred-apps.list ]; then
+            /usr/lib/anid/anidos-deferred-apps >/dev/null 2>&1 &
+        fi
+        ;;
+esac
+exit 0

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+atrium-webpaper — Native Wayland HTML & Wallpaper Engine Web Wallpaper Runner.
+
+Uses Gtk3 + GtkLayerShell (LAYER_BACKGROUND) + WebKit2GTK-4.1 for GPU-accelerated
+live HTML/CSS/Canvas/WebGL/SVG wallpapers with zero extra dependencies.
+
+Accepts either:
+  - A standalone .html / .htm file
+  - A Wallpaper Engine folder containing project.json ("file": "index.html")
+  - A project.json file directly
+  - A URL (http:// or https://)
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import signal
+import sys
+import zipfile
+from pathlib import Path
+from urllib.parse import quote
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("WebKit2", "4.1")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, WebKit2
+
+
+def _extract_web_zip(zip_path: Path) -> Path:
+    """Safely extract a .zip web wallpaper archive (preventing zip-slip) into cache."""
+    st = zip_path.stat()
+    key = hashlib.sha1(f"{zip_path}\0{st.st_mtime_ns}\0{st.st_size}".encode()).hexdigest()[:16]
+    dest = Path.home() / ".cache" / "atrium" / "webpaper" / key
+    marker = dest / ".extracted_ok"
+    if not marker.is_file():
+        dest.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest.resolve()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for member in zf.infolist():
+                target = (dest / member.filename).resolve()
+                if dest_resolved != target and dest_resolved not in target.parents:
+                    raise ValueError(f"Unsafe path in zip: {member.filename}")
+                zf.extract(member, dest)
+        marker.write_text("ok", encoding="utf-8")
+    # Handle archives wrapped in a single top-level directory
+    if not (dest / "project.json").is_file() and not (dest / "index.html").is_file():
+        subdirs = [d for d in dest.iterdir() if d.is_dir() and not d.name.startswith("__MACOSX")]
+        if len(subdirs) == 1:
+            return subdirs[0]
+        for d in subdirs:
+            if (d / "project.json").is_file() or (d / "index.html").is_file():
+                return d
+    return dest
+
+
+def resolve_target(raw: str) -> tuple[str, dict]:
+    """Resolve an HTML file, Wallpaper Engine directory, project.json, .zip archive, or URL."""
+    s = raw.strip()
+    if s.startswith(("http://", "https://", "file://")):
+        return s, {}
+    p = Path(os.path.expanduser(s)).resolve()
+    if p.is_file() and p.suffix.lower() == ".zip":
+        return resolve_target(str(_extract_web_zip(p)))
+    props: dict = {}
+    if p.is_dir():
+        proj = p / "project.json"
+        if proj.is_file():
+            try:
+                data = json.loads(proj.read_text(encoding="utf-8", errors="ignore"))
+                props = data.get("general", {}).get("properties", {}) or {}
+                rel = str(data.get("file") or "index.html").strip()
+                target = (p / rel).resolve()
+                if target.is_file():
+                    return f"file://{quote(str(target))}", props
+            except Exception:
+                pass
+        for cand in ("index.html", "index.htm", "main.html"):
+            t = p / cand
+            if t.is_file():
+                return f"file://{quote(str(t))}", props
+        raise FileNotFoundError(f"No HTML entry point found in {p}")
+    if p.name.lower() == "project.json" and p.is_file():
+        return resolve_target(str(p.parent))
+    if p.is_file():
+        return f"file://{quote(str(p))}", props
+    raise FileNotFoundError(f"Wallpaper target not found: {p}")
+
+
+def build_we_inject_js(props: dict) -> str:
+    """Inject Wallpaper Engine-compatible property listener shim."""
+    kv = {}
+    for k, v in (props or {}).items():
+        if isinstance(v, dict) and "value" in v:
+            kv[k] = {"value": v["value"]}
+        else:
+            kv[k] = {"value": v}
+    payload = json.dumps(kv)
+    return (
+        "(function(){"
+        f"  const p = {payload};"
+        "  try {"
+        "    if (window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.applyUserProperties === 'function') {"
+        "      window.wallpaperPropertyListener.applyUserProperties(p);"
+        "    }"
+        "    if (typeof window.wallpaperRegisterAudioListener === 'function') {}"
+        "  } catch (e) {}"
+        "})();"
+    )
+
+
+def create_window(monitor: Gdk.Monitor, uri: str, props: dict) -> Gtk.Window:
+    win = Gtk.Window()
+    GtkLayerShell.init_for_window(win)
+    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.BACKGROUND)
+    GtkLayerShell.set_monitor(win, monitor)
+    GtkLayerShell.set_namespace(win, "atrium-webpaper")
+    GtkLayerShell.set_exclusive_zone(win, -1)
+    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
+    for edge in (
+        GtkLayerShell.Edge.TOP,
+        GtkLayerShell.Edge.BOTTOM,
+        GtkLayerShell.Edge.LEFT,
+        GtkLayerShell.Edge.RIGHT,
+    ):
+        GtkLayerShell.set_anchor(win, edge, True)
+
+    ctx = WebKit2.WebContext.get_default()
+    ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
+
+    webview = WebKit2.WebView.new_with_context(ctx)
+    settings = webview.get_settings()
+    settings.set_enable_javascript(True)
+    settings.set_enable_webgl(True)
+    settings.set_allow_file_access_from_file_urls(True)
+    settings.set_allow_universal_access_from_file_urls(True)
+    settings.set_media_playback_requires_user_gesture(False)
+    settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.ALWAYS)
+    settings.set_enable_write_console_messages_to_stdout(False)
+
+    # Dark base prevents white flash before first frame renders
+    rgba = Gdk.RGBA()
+    rgba.parse("#0b0d12")
+    webview.set_background_color(rgba)
+
+    if props:
+        js = build_we_inject_js(props)
+        webview.connect("load-changed", lambda wv, ev: wv.run_javascript(js, None, None, None) if ev == WebKit2.LoadEvent.FINISHED else None)
+
+    webview.load_uri(uri)
+    win.add(webview)
+    win.show_all()
+    return win
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        sys.stderr.write("Usage: atrium-webpaper <file.html|wallpaper-engine-dir|project.json|url>\n")
+        return 1
+
+    uri, props = resolve_target(sys.argv[1])
+    pid_file = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "atrium-webpaper.pid"
+    pid_file.write_text(str(os.getpid()), encoding="utf-8")
+
+    display = Gdk.Display.get_default()
+    if display is None:
+        sys.stderr.write("atrium-webpaper: no Wayland/GDK display available\n")
+        return 1
+
+    windows = []
+    n_mon = max(1, display.get_n_monitors())
+    for i in range(n_mon):
+        mon = display.get_monitor(i)
+        if mon is not None:
+            windows.append(create_window(mon, uri, props))
+
+    if not windows:
+        sys.stderr.write("atrium-webpaper: no monitors found\n")
+        return 1
+
+    def _quit(*_args):
+        pid_file.unlink(missing_ok=True)
+        Gtk.main_quit()
+        return False
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _quit)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _quit)
+
+    Gtk.main()
+    pid_file.unlink(missing_ok=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

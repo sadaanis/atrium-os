@@ -1,0 +1,1647 @@
+#!/usr/bin/env python3
+"""AnidOS Windows App Manager (WAM).
+
+Deterministic PE32/PE32+ & script classifier, automatic winetricks/protontricks
+dependency solver, shared copy-on-write Wine/Proton prefix manager, installer
+shortcut harvester, and Quickshell floating runner integration.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+DATA_DIR = Path(os.path.expanduser("~/.local/share/anid/wam"))
+CACHE_DIR = Path(os.path.expanduser("~/.cache/anid/wam"))
+RULES_DB = DATA_DIR / "rules.db"
+THEME_REG = DATA_DIR / "theme.reg"
+PREFIXES_DIR = DATA_DIR / "prefixes"
+SHADER_CACHE = CACHE_DIR / "shaders"
+ICONS_DIR = Path(os.path.expanduser("~/.local/share/icons/hicolor/128x128/apps"))
+APPS_DIR = Path(os.path.expanduser("~/.local/share/applications"))
+
+RUNNERS_DIR = DATA_DIR / "runners"
+CONFIG_FILE = DATA_DIR / "config.json"
+MSIX_EXTS = {".msix", ".msixbundle", ".appx", ".appxbundle"}
+WEB_INSTALLER_DLLS = {"winhttp.dll", "wininet.dll", "urlmon.dll"}
+UE_GAME_EXE_RE = re.compile(r"-(Win64|Win32)-(Shipping|Test)$", re.IGNORECASE)
+
+GAME_DLLS = {
+    "unityplayer.dll", "gameassembly.dll", "steam_api64.dll", "steam_api.dll",
+    "galaxy64.dll", "galaxy.dll", "eos_sdk.dll", "eossdk-win64-shipping.dll",
+    "nvngx_dlss.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll",
+    "physx3_x64.dll", "bink2w64.dll", "fmod.dll", "fmodstudio.dll",
+}
+
+APP_DLLS = {
+    "qt6core.dll", "qt5core.dll", "qt5widgets.dll", "qt6widgets.dll",
+    "libcef.dll", "chrome_elf.dll", "presentationframework.dll",
+    "wpfgfx_v0400.dll", "mfc140u.dll", "mfc140.dll", "webview2loader.dll",
+    "electron.dll", "node.dll", "gtk-3-vs17.dll", "libgtk-3-0.dll",
+    "uiautomationcore.dll",
+}
+
+INSTALLER_MARKERS = [
+    b"inno setup",
+    b"nullsoft",
+    b"nsis",
+    b"installshield",
+    b"wix toolset",
+    b"burn engine",
+    b"squirrel",
+    b"advanced installer",
+    b";!@install",
+]
+
+INSTALLER_NAME_RE = re.compile(
+    r"(^|[-_. ])(setup|install|installer|unins\d*|bootstrap|redist|vcredist)(?=[-_.\d ]|$)",
+    re.IGNORECASE,
+)
+CLI_NAME_RE = re.compile(
+    r"(^|[-_. ])(cli|cmd|tool|console|dump|extract|convert|patch)(?=[-_.\d ]|$)",
+    re.IGNORECASE,
+)
+
+# Map imported DLL prefixes/names -> winetricks verbs
+TRICK_IMPORT_MAP = [
+    (re.compile(r"^(vcruntime140|msvcp140|concrt140|api-ms-win-crt).*\.dll$"), "vcrun2022"),
+    (re.compile(r"^(msvcr120|msvcp120)\.dll$"), "vcrun2013"),
+    (re.compile(r"^(msvcr100|msvcp100)\.dll$"), "vcrun2010"),
+    (re.compile(r"^mscoree\.dll$"), "dotnet48"),
+    (re.compile(r"^d3dcompiler_47\.dll$"), "d3dcompiler_47"),
+    (re.compile(r"^d3dx9_\d+\.dll$"), "d3dx9"),
+    (re.compile(r"^d3dx11_\d+\.dll$"), "d3dx11_43"),
+    (re.compile(r"^xactengine.*\.dll$"), "xact"),
+    (re.compile(r"^msxml[46]\.dll$"), "msxml6"),
+    (re.compile(r"^webview2loader\.dll$"), "webview2"),
+]
+
+
+def ensure_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(RULES_DB) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS rules (
+                sha256 TEXT PRIMARY KEY,
+                path TEXT,
+                mode TEXT,
+                runner TEXT DEFAULT '',
+                tricks TEXT DEFAULT '',
+                space TEXT DEFAULT 'shared-app',
+                gamescope INTEGER DEFAULT 0
+            )
+            """
+        )
+        # Migrate legacy rules schema gracefully
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(rules)").fetchall()}
+        for col, ddl in [
+            ("runner", "ALTER TABLE rules ADD COLUMN runner TEXT DEFAULT ''"),
+            ("tricks", "ALTER TABLE rules ADD COLUMN tricks TEXT DEFAULT ''"),
+            ("space", "ALTER TABLE rules ADD COLUMN space TEXT DEFAULT 'shared-app'"),
+        ]:
+            if col not in cols:
+                conn.execute(ddl)
+
+
+def get_sha256(filepath: Path) -> str:
+    h = hashlib.sha256()
+    try:
+        with filepath.open("rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
+def parse_pe_stream(f, size: int) -> dict:
+    """Parse PE/COFF subsystem, architecture, import DLLs, UAC manifest, and installer markers."""
+    info = {
+        "valid_pe": False,
+        "arch": "unknown",
+        "subsystem": "unknown",  # gui | cui | other
+        "imports": [],
+        "installer_sig": False,
+        "uac_elevated": False,
+    }
+    try:
+        f.seek(0)
+        dos = f.read(64)
+        if len(dos) < 64 or dos[:2] != b"MZ":
+            return info
+        e_lfanew = struct.unpack_from("<I", dos, 0x3C)[0]
+        if e_lfanew + 264 > size:
+            return info
+        f.seek(e_lfanew)
+        pe_hdr = f.read(24)
+        if len(pe_hdr) < 24 or pe_hdr[:4] != b"PE\x00\x00":
+            return info
+        machine, num_sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", pe_hdr, 4)
+        info["arch"] = "x86_64" if machine == 0x8664 else ("x86" if machine == 0x014C else f"0x{machine:x}")
+        opt = f.read(opt_size)
+        if len(opt) < 92:
+            return info
+        magic = struct.unpack_from("<H", opt, 0)[0]
+        is_pe64 = magic == 0x20B
+        subsys = struct.unpack_from("<H", opt, 68)[0]
+        info["valid_pe"] = True
+        info["subsystem"] = "gui" if subsys == 2 else ("cui" if subsys == 3 else f"subsys-{subsys}")
+
+        sections = []
+        sec_data = f.read(num_sections * 40)
+        for i in range(num_sections):
+            off = i * 40
+            if off + 40 > len(sec_data):
+                break
+            _, vsize, va, raw_size, raw_ptr = struct.unpack_from("<8sIIII", sec_data, off)
+            sections.append((va, max(vsize, raw_size), raw_ptr))
+
+        def rva_to_off(rva: int) -> int | None:
+            for va, vsz, rptr in sections:
+                if va <= rva < va + vsz:
+                    return rptr + (rva - va)
+            return None
+
+        dd_offset = 112 if is_pe64 else 96
+        if dd_offset + 16 <= len(opt):
+            imp_rva, imp_size = struct.unpack_from("<II", opt, dd_offset + 8)
+            if imp_rva and imp_size:
+                imp_off = rva_to_off(imp_rva)
+                if imp_off is not None:
+                    imports = []
+                    f.seek(imp_off)
+                    raw_imp = f.read(min(imp_size + 20, 4096))
+                    pos = 0
+                    while pos + 20 <= len(raw_imp) and len(imports) < 96:
+                        name_rva = struct.unpack_from("<I", raw_imp, pos + 12)[0]
+                        pos += 20
+                        if name_rva == 0:
+                            break
+                        name_off = rva_to_off(name_rva)
+                        if name_off is not None and name_off < size:
+                            f.seek(name_off)
+                            dll_bytes = f.read(128).split(b"\x00", 1)[0]
+                            try:
+                                dll = dll_bytes.decode("ascii", errors="ignore").strip().lower()
+                                if dll:
+                                    imports.append(dll)
+                            except Exception:
+                                pass
+                    info["imports"] = imports
+
+        # Quick case-insensitive scan for installer markers & UAC manifest (head 3MB + tail 2MB)
+        f.seek(0)
+        head_chunk = f.read(min(size, 3 * 1024 * 1024))
+        tail_chunk = b""
+        if size > 3 * 1024 * 1024:
+            f.seek(max(0, size - 2 * 1024 * 1024))
+            tail_chunk = f.read(2 * 1024 * 1024)
+        haystack = (head_chunk + tail_chunk).lower()
+        info["installer_sig"] = any(m in haystack for m in INSTALLER_MARKERS)
+        if b"requestedexecutionlevel" in haystack and (
+            b"requireadministrator" in haystack or b"highestavailable" in haystack
+        ):
+            info["uac_elevated"] = True
+    except OSError:
+        pass
+    return info
+
+
+def parse_pe_info(filepath: Path) -> dict:
+    """Parse PE/COFF metadata from an on-disk Windows executable."""
+    try:
+        size = filepath.stat().st_size
+        with filepath.open("rb") as f:
+            return parse_pe_stream(f, size)
+    except OSError:
+        return {
+            "valid_pe": False,
+            "arch": "unknown",
+            "subsystem": "unknown",
+            "imports": [],
+            "installer_sig": False,
+            "uac_elevated": False,
+        }
+
+
+DROP_FOLDERS = {
+    Path(os.path.expanduser("~")).resolve(),
+    Path(os.path.expanduser("~/Downloads")).resolve(),
+    Path(os.path.expanduser("~/Desktop")).resolve(),
+    Path(os.path.expanduser("~/Documents")).resolve(),
+    Path("/tmp").resolve(),
+    Path("/var/tmp").resolve(),
+}
+
+
+def scan_dir_indicators(parent_dir: Path) -> set[str]:
+    """Scan adjacent directory tree only when the EXE lives in its own app folder."""
+    try:
+        if parent_dir.resolve() in DROP_FOLDERS:
+            return set()
+    except OSError:
+        return set()
+
+    # If nested under Unreal/Unity Binaries/Win64 or bin/x64, walk up to game root
+    scan_root = parent_dir
+    for _ in range(3):
+        name_low = scan_root.name.lower()
+        if name_low in ("win64", "win32", "binaries", "bin", "x64", "x86"):
+            cand = scan_root.parent
+            try:
+                if cand.resolve() not in DROP_FOLDERS and cand.name.lower() not in ("common", "steamapps"):
+                    scan_root = cand
+                    continue
+            except OSError:
+                pass
+        break
+
+    lower_files: set[str] = set()
+    try:
+        base_depth = len(scan_root.parts)
+        for root_dir, dirs, files in os.walk(scan_root):
+            if len(Path(root_dir).parts) - base_depth >= 3:
+                dirs[:] = []
+            rel = os.path.relpath(root_dir, scan_root)
+            for fname in files:
+                p = os.path.join(rel, fname).lower() if rel != "." else fname.lower()
+                lower_files.add(p)
+                if len(lower_files) >= 320:
+                    return lower_files
+    except OSError:
+        pass
+    return lower_files
+
+
+def list_runners() -> list[dict]:
+    runners: list[dict] = []
+    seen_paths: set[str] = set()
+
+    # Check compatibilitytools.d for Proton builds (Steam + ProtonPlus/Anid App Manager downloads)
+    compat_dirs = [
+        Path(os.path.expanduser("~/.local/share/Steam/compatibilitytools.d")),
+        Path(os.path.expanduser("~/.steam/root/compatibilitytools.d")),
+        Path("/usr/share/steam/compatibilitytools.d"),
+    ]
+    proton_runners: list[dict] = []
+    for cdir in compat_dirs:
+        if not cdir.is_dir():
+            continue
+        for entry in sorted(cdir.iterdir(), reverse=True):
+            if not entry.is_dir():
+                continue
+            proton_bin = entry / "proton"
+            if proton_bin.exists():
+                real = str(entry.resolve())
+                if real in seen_paths:
+                    continue
+                seen_paths.add(real)
+                is_cachy = "cachy" in entry.name.lower()
+                proton_runners.append(
+                    {
+                        "id": f"proton:{entry.name}",
+                        "label": f"{entry.name} ({'Latest Proton-CachyOS' if is_cachy else 'Proton'})",
+                        "kind": "proton",
+                        "path": str(entry),
+                        "_rank": (2 if is_cachy else 1, "latest" in entry.name.lower(), entry.name.lower()),
+                    }
+                )
+    proton_runners.sort(key=lambda r: r["_rank"], reverse=True)
+    for r in proton_runners:
+        r.pop("_rank", None)
+        runners.append(r)
+
+    # Check downloaded custom Wine builds (~/.local/share/anid/wam/runners/)
+    wine_runners: list[dict] = []
+    if RUNNERS_DIR.is_dir():
+        for entry in sorted(RUNNERS_DIR.iterdir(), reverse=True):
+            if not entry.is_dir():
+                continue
+            for wine_rel in ("bin/wine", "bin/wine64", "wine"):
+                wb = entry / wine_rel
+                if wb.is_file():
+                    real = str(wb.resolve())
+                    if real not in seen_paths:
+                        seen_paths.add(real)
+                        is_tkg = "tkg" in entry.name.lower() or "staging" in entry.name.lower()
+                        wine_runners.append(
+                            {
+                                "id": f"wine:{entry.name}",
+                                "label": f"{entry.name} ({'Wine Staging + Ultimate' if is_tkg else 'Custom Wine'})",
+                                "kind": "wine",
+                                "path": str(wb),
+                                "_rank": (2 if is_tkg else 1, entry.name.lower()),
+                            }
+                        )
+                    break
+    wine_runners.sort(key=lambda r: r["_rank"], reverse=True)
+    for r in wine_runners:
+        r.pop("_rank", None)
+        runners.append(r)
+
+    if Path("/opt/wine-cachyos/bin/wine").is_file():
+        runners.append(
+            {
+                "id": "wine-cachyos-opt",
+                "label": "Wine-CachyOS Opt (/opt/wine-cachyos)",
+                "kind": "wine",
+                "path": "/opt/wine-cachyos/bin/wine",
+            }
+        )
+
+    if shutil.which("wine"):
+        ver = "Wine Staging"
+        try:
+            r = subprocess.run(["wine", "--version"], capture_output=True, text=True, timeout=2)
+            if r.returncode == 0 and r.stdout.strip():
+                ver = r.stdout.strip()
+        except Exception:
+            pass
+        runners.append(
+            {
+                "id": "wine-system",
+                "label": f"{ver} + Ultimate (System Staging)",
+                "kind": "wine",
+                "path": shutil.which("wine") or "wine",
+            }
+        )
+
+    if shutil.which("umu-run"):
+        runners.append(
+            {
+                "id": "umu-auto",
+                "label": "UMU Launcher (Proton-CachyOS Auto)",
+                "kind": "proton",
+                "path": shutil.which("umu-run") or "umu-run",
+            }
+        )
+
+    # First-class Tiny11 Seamless Windows VM Runner
+    tiny11_bin = str(Path(os.path.expanduser("~/.local/bin/atrium-tiny11-vm")))
+    runners.append(
+        {
+            "id": "vm:tiny11",
+            "label": "Tiny11 Seamless VM (Windows 11 KVM RemoteApp)",
+            "kind": "vm",
+            "path": tiny11_bin,
+        }
+    )
+
+    return runners
+
+
+def detect_tricks(pe: dict, dir_files: set[str]) -> list[str]:
+    verbs: list[str] = []
+    candidates = set(pe.get("imports", [])) | {os.path.basename(f) for f in dir_files}
+    for item in candidates:
+        for pat, verb in TRICK_IMPORT_MAP:
+            if pat.match(item) and verb not in verbs:
+                verbs.append(verb)
+    return verbs
+
+
+def _sanitize_msix_part(val: str, fallback: str = "app") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (val or "").strip()).strip("._")
+    return cleaned or fallback
+
+
+def _open_msix_package(filepath: Path) -> tuple[dict, zipfile.ZipFile, zipfile.ZipFile | None]:
+    """Open .msix/.appx or select best arch .msix from .msixbundle/.appxbundle.
+
+    Returns (metadata, inner_zf, outer_zf_if_bundle). Caller closes zipfiles.
+    """
+    ext = filepath.suffix.lower()
+    outer_zf = zipfile.ZipFile(filepath, "r")
+    inner_zf = outer_zf
+    bundle_zf: zipfile.ZipFile | None = None
+
+    if ext in (".msixbundle", ".appxbundle"):
+        names = outer_zf.namelist()
+        bmanifest_name = next((n for n in names if n.lower() == "appxmetadata/appxbundlemanifest.xml"), None)
+        chosen_member = None
+        if bmanifest_name:
+            try:
+                root = ET.fromstring(outer_zf.read(bmanifest_name))
+                arch_rank = {"x64": 0, "x86_64": 0, "neutral": 1, "x86": 2, "arm64": 3}
+                cands: list[tuple[int, str]] = []
+                for elem in root.iter():
+                    if elem.tag.split("}")[-1] == "Package":
+                        ptype = (elem.attrib.get("Type") or "application").lower()
+                        fname = elem.attrib.get("FileName") or ""
+                        arch = (elem.attrib.get("Architecture") or "neutral").lower()
+                        if ptype == "application" and fname and fname in names:
+                            cands.append((arch_rank.get(arch, 9), fname))
+                if cands:
+                    cands.sort(key=lambda t: t[0])
+                    chosen_member = cands[0][1]
+            except ET.ParseError:
+                pass
+        if not chosen_member:
+            pkg_members = [n for n in names if n.lower().endswith((".msix", ".appx"))]
+            pkg_members.sort(key=lambda n: (0 if "x64" in n.lower() else (1 if "x86" in n.lower() else 2), n))
+            if pkg_members:
+                chosen_member = pkg_members[0]
+        if not chosen_member:
+            outer_zf.close()
+            raise ValueError("No application .msix/.appx payload found inside bundle")
+        pkg_bytes = io.BytesIO(outer_zf.read(chosen_member))
+        inner_zf = zipfile.ZipFile(pkg_bytes, "r")
+        bundle_zf = outer_zf
+
+    inames = inner_zf.namelist()
+    manifest_name = next((n for n in inames if n.lower() == "appxmanifest.xml"), None)
+    if not manifest_name:
+        inner_zf.close()
+        if bundle_zf:
+            bundle_zf.close()
+        raise ValueError("Missing AppxManifest.xml in MSIX/AppX package")
+
+    mroot = ET.fromstring(inner_zf.read(manifest_name))
+    meta = {
+        "identityName": "WindowsApp",
+        "version": "1.0.0.0",
+        "publisher": "",
+        "arch": "neutral",
+        "displayName": filepath.stem,
+        "description": "",
+        "executable": "",
+        "logoCandidates": [],
+        "isBundle": bundle_zf is not None,
+    }
+
+    for elem in mroot.iter():
+        tag = elem.tag.split("}")[-1]
+        if tag == "Identity":
+            meta["identityName"] = elem.attrib.get("Name") or meta["identityName"]
+            meta["version"] = elem.attrib.get("Version") or meta["version"]
+            meta["publisher"] = elem.attrib.get("Publisher") or ""
+            meta["arch"] = (elem.attrib.get("ProcessorArchitecture") or "neutral").lower()
+        elif tag == "DisplayName" and elem.text and not elem.text.strip().startswith("ms-resource:"):
+            meta["displayName"] = elem.text.strip()
+        elif tag == "Description" and elem.text and not elem.text.strip().startswith("ms-resource:"):
+            meta["description"] = elem.text.strip()
+        elif tag == "Logo" and elem.text:
+            meta["logoCandidates"].append(elem.text.strip().replace("\\", "/"))
+        elif tag == "Application":
+            if not meta["executable"] and elem.attrib.get("Executable"):
+                meta["executable"] = elem.attrib["Executable"].replace("\\", "/").lstrip("/")
+        elif tag == "VisualElements":
+            dn = elem.attrib.get("DisplayName") or ""
+            if dn and not dn.startswith("ms-resource:"):
+                meta["displayName"] = dn
+            for k in ("Square150x150Logo", "Square44x44Logo", "Square310x310Logo", "Wide310x150Logo"):
+                val = elem.attrib.get(k)
+                if val:
+                    meta["logoCandidates"].append(val.strip().replace("\\", "/"))
+
+    if not meta["executable"]:
+        exes = [n for n in inames if n.lower().endswith(".exe")]
+        if exes:
+            exes.sort(key=lambda p: (p.count("/"), len(p)))
+            meta["executable"] = exes[0]
+
+    return meta, inner_zf, bundle_zf
+
+
+def _extract_msix_logo(zf: zipfile.ZipFile, logo_candidates: list[str], out_png: Path) -> bool:
+    """Resolve and extract the best PNG logo asset from an open MSIX ZipFile."""
+    inames = zf.namelist()
+    lower_map = {n.lower(): n for n in inames}
+    picked_name = None
+
+    for raw in logo_candidates:
+        norm = raw.lstrip("/")
+        if norm.lower() in lower_map and norm.lower().endswith(".png"):
+            picked_name = lower_map[norm.lower()]
+            break
+        stem_dir = str(Path(norm).parent).lower()
+        stem_base = Path(norm).stem.lower()
+        matches = [
+            n for n in inames
+            if n.lower().endswith(".png")
+            and (stem_dir in ("", ".") or str(Path(n).parent).lower() == stem_dir)
+            and Path(n).stem.lower().startswith(stem_base)
+        ]
+        if matches:
+            matches.sort(key=lambda n: zf.getinfo(n).file_size, reverse=True)
+            picked_name = matches[0]
+            break
+
+    if not picked_name:
+        any_pngs = [n for n in inames if n.lower().endswith(".png") and "asset" in n.lower()]
+        if any_pngs:
+            any_pngs.sort(key=lambda n: zf.getinfo(n).file_size, reverse=True)
+            picked_name = any_pngs[0]
+
+    if picked_name:
+        try:
+            data = zf.read(picked_name)
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                out_png.parent.mkdir(parents=True, exist_ok=True)
+                out_png.write_bytes(data)
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _load_saved_rule(file_hash: str) -> dict | None:
+    ensure_db()
+    if not file_hash:
+        return None
+    with sqlite3.connect(RULES_DB) as conn:
+        row = conn.execute(
+            "SELECT mode, runner, tricks, space, gamescope FROM rules WHERE sha256 = ?",
+            (file_hash,),
+        ).fetchone()
+        if row:
+            return {
+                "mode": row[0],
+                "runner": row[1] or "",
+                "tricks": [t for t in (row[2] or "").split(",") if t],
+                "space": row[3] or "shared-app",
+                "gamescope": bool(row[4]),
+            }
+    return None
+
+
+def inspect_target(filepath: Path) -> dict:
+    ext = filepath.suffix.lower()
+    stem = filepath.stem
+    file_hash = get_sha256(filepath)
+    saved_rule = _load_saved_rule(file_hash)
+
+    if ext in MSIX_EXTS:
+        cache_icons = CACHE_DIR / "icons"
+        preview_icon = cache_icons / f"msix-{file_hash[:12]}.png" if file_hash else cache_icons / f"msix-{stem}.png"
+        try:
+            meta, inner_zf, bundle_zf = _open_msix_package(filepath)
+            try:
+                pe = {"valid_pe": False, "arch": meta["arch"], "subsystem": "gui", "imports": []}
+                exe_member = None
+                if meta["executable"]:
+                    lmap = {n.lower(): n for n in inner_zf.namelist()}
+                    exe_member = lmap.get(meta["executable"].lower())
+                if exe_member:
+                    exe_bytes = inner_zf.read(exe_member)
+                    pe = parse_pe_stream(io.BytesIO(exe_bytes), len(exe_bytes))
+                has_icon = preview_icon.is_file() or _extract_msix_logo(inner_zf, meta["logoCandidates"], preview_icon)
+            finally:
+                inner_zf.close()
+                if bundle_zf:
+                    bundle_zf.close()
+
+            rec_tricks = detect_tricks(pe, set())
+            pkg_kind = "MSIX Bundle" if ext in (".msixbundle", ".appxbundle") else "MSIX Package"
+            return {
+                "ok": True,
+                "manager": "wam",
+                "path": str(filepath),
+                "name": filepath.name,
+                "appName": meta["displayName"],
+                "version": meta["version"],
+                "publisher": meta["publisher"],
+                "stem": stem,
+                "ext": ext,
+                "sha256": file_hash,
+                "sizeBytes": filepath.stat().st_size if filepath.exists() else 0,
+                "arch": pe.get("arch") if pe.get("valid_pe") else meta["arch"],
+                "subsystem": pe.get("subsystem", "gui"),
+                "detectedMode": "msix",
+                "confidence": "high",
+                "reason": f"{pkg_kind} ({meta['identityName']} v{meta['version']}, {meta['arch']}) — extracts to shared WindowsApps & registers in Launcher",
+                "recommendedTricks": rec_tricks,
+                "iconPath": str(preview_icon) if has_icon else "",
+                "savedRule": saved_rule,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "manager": "wam",
+                "path": str(filepath),
+                "name": filepath.name,
+                "stem": stem,
+                "ext": ext,
+                "sha256": file_hash,
+                "sizeBytes": filepath.stat().st_size if filepath.exists() else 0,
+                "arch": "unknown",
+                "subsystem": "unknown",
+                "detectedMode": "msix",
+                "confidence": "ambiguous",
+                "reason": f"Failed to read MSIX package: {exc}",
+                "recommendedTricks": [],
+                "savedRule": saved_rule,
+            }
+
+    dir_files = scan_dir_indicators(filepath.parent)
+    pe = parse_pe_info(filepath) if ext == ".exe" else {
+        "valid_pe": False, "arch": "script" if ext in (".bat", ".cmd") else "installer",
+        "subsystem": "cui" if ext in (".bat", ".cmd") else "gui",
+        "imports": [], "installer_sig": ext == ".msi", "uac_elevated": False,
+    }
+    recommended_tricks = detect_tricks(pe, dir_files)
+
+    detected_mode = "app"
+    confidence = "ambiguous"
+    reason = "No strong runtime signature detected — choose how to run"
+
+    if ext in (".bat", ".cmd"):
+        detected_mode = "batch"
+        confidence = "high"
+        reason = f"Windows batch script ({ext})"
+    elif ext == ".msi" or pe.get("installer_sig"):
+        detected_mode = "installer"
+        confidence = "high"
+        reason = "MSI package" if ext == ".msi" else "Detected Windows installer framework signature"
+    elif ext == ".exe":
+        imp_set = set(pe.get("imports", []))
+        has_game_imp = bool(imp_set & GAME_DLLS) or any(any(f.endswith(g) for f in dir_files) for g in GAME_DLLS)
+        has_app_imp = bool(imp_set & APP_DLLS) or any(any(f.endswith(a) for f in dir_files) for a in APP_DLLS)
+        web_imp = sorted(imp_set & WEB_INSTALLER_DLLS)
+
+        if pe.get("subsystem") == "cui" and not has_game_imp and not has_app_imp:
+            detected_mode = "cli"
+            confidence = "high"
+            reason = "PE Console (CUI) subsystem executable"
+        elif has_game_imp and not has_app_imp:
+            detected_mode = "game"
+            confidence = "high"
+            matched = sorted((imp_set & GAME_DLLS) or {os.path.basename(f) for f in dir_files if any(f.endswith(g) for g in GAME_DLLS)})
+            reason = f"Detected game runtime ({', '.join(matched[:3])})"
+        elif UE_GAME_EXE_RE.search(stem):
+            detected_mode = "game"
+            confidence = "high"
+            reason = "Detected Unreal Engine game binary"
+        elif has_app_imp and not has_game_imp:
+            detected_mode = "app"
+            confidence = "high"
+            matched = sorted((imp_set & APP_DLLS) or {os.path.basename(f) for f in dir_files if any(f.endswith(a) for a in APP_DLLS)})
+            reason = f"Detected desktop framework ({', '.join(matched[:3])})"
+        elif pe.get("uac_elevated") and not has_game_imp:
+            detected_mode = "installer"
+            confidence = "high"
+            reason = "Detected UAC-elevated Windows setup/installer manifest"
+        elif web_imp and not has_game_imp and not has_app_imp and pe.get("subsystem") != "cui" and (
+            INSTALLER_NAME_RE.search(stem) or len(imp_set) <= 14
+        ):
+            detected_mode = "installer"
+            confidence = "high"
+            reason = f"Detected web-downloader bootstrapper ({', '.join(web_imp[:2])})"
+        elif INSTALLER_NAME_RE.search(stem):
+            detected_mode = "installer"
+            confidence = "ambiguous"
+            reason = "Filename suggests an installer — confirm mode or launch"
+        elif CLI_NAME_RE.search(stem) and pe.get("subsystem") != "gui":
+            detected_mode = "cli"
+            confidence = "ambiguous"
+            reason = "Filename suggests CLI tool — confirm mode"
+        else:
+            detected_mode = "app"
+            confidence = "ambiguous"
+            reason = f"{pe.get('arch', 'PE')} binary with no decisive game/app/installer markers"
+
+    tiny11_status = {"ready": False, "running": False, "snapshotReady": False, "isoCandidates": []}
+    tiny11_bin = Path(os.path.expanduser("~/.local/bin/atrium-tiny11-vm"))
+    if tiny11_bin.is_file():
+        try:
+            tr = subprocess.run([str(tiny11_bin), "status"], capture_output=True, text=True, timeout=3)
+            if tr.returncode == 0 and tr.stdout.strip():
+                tiny11_status = json.loads(tr.stdout.strip())
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "manager": "wam",
+        "path": str(filepath),
+        "name": filepath.name,
+        "stem": stem,
+        "ext": ext,
+        "sha256": file_hash,
+        "sizeBytes": filepath.stat().st_size if filepath.exists() else 0,
+        "arch": pe.get("arch", "unknown"),
+        "subsystem": pe.get("subsystem", "unknown"),
+        "detectedMode": detected_mode,
+        "confidence": confidence,
+        "reason": reason,
+        "recommendedTricks": recommended_tricks,
+        "savedRule": saved_rule,
+        "defaultGameRunner": _load_default_runner_id("game"),
+        "defaultAppRunner": _load_default_runner_id("app"),
+        "tiny11": tiny11_status,
+        "runners": list_runners(),
+    }
+
+
+def resolve_prefix(space: str, mode: str) -> Path:
+    if space == "shared-game" or (not space and mode == "game"):
+        p = PREFIXES_DIR / "shared-game"
+    else:
+        p = PREFIXES_DIR / "shared-app"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _load_default_runner_id(mode: str) -> str:
+    if CONFIG_FILE.is_file():
+        try:
+            cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if mode == "game":
+                return (cfg.get("defaultGameRunner") or "").strip()
+            return (cfg.get("defaultAppRunner") or "").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def resolve_runner(runner_id: str, mode: str) -> dict:
+    available = list_runners()
+    if mode == "vm" or runner_id == "vm:tiny11":
+        for r in available:
+            if r["id"] == "vm:tiny11":
+                return r
+    want_id = runner_id or _load_default_runner_id(mode)
+    if want_id:
+        for r in available:
+            if r["id"] == want_id:
+                return r
+    if mode == "game":
+        # Always prioritize latest Proton-CachyOS for Proton/games
+        for r in available:
+            if r["kind"] == "proton" and "cachy" in r["id"].lower():
+                return r
+        for r in available:
+            if r["kind"] == "proton":
+                return r
+    # Prefer Wine Staging+Ultimate (custom tkg-staging first, then system wine-staging)
+    for r in available:
+        if r["kind"] == "wine" and ("tkg" in r["id"].lower() or "staging" in r["id"].lower()):
+            return r
+    for r in available:
+        if r["id"] == "wine-system":
+            return r
+    return available[0] if available else {"id": "wine-system", "kind": "wine", "path": "wine"}
+
+
+def resolve_game_root(filepath: Path) -> Path:
+    """Resolve top-level game directory (above Binaries/Win64 etc.) safely."""
+    cur = filepath.parent
+    try:
+        if cur.resolve() in DROP_FOLDERS:
+            return cur
+    except OSError:
+        return cur
+    for _ in range(3):
+        if cur.name.lower() in ("win64", "win32", "binaries", "bin", "x64", "x86"):
+            parent = cur.parent
+            try:
+                if parent.resolve() not in DROP_FOLDERS and parent.name.lower() not in ("common", "steamapps"):
+                    cur = parent
+                    continue
+            except OSError:
+                pass
+        if cur.parent != cur and cur.parent.name.lower() == "binaries":
+            cur = cur.parent.parent
+            continue
+        break
+    return cur
+
+
+def detect_steam_appid(filepath: Path) -> str:
+    """Detect Steam AppID via steam_appid.txt or matching steamapps/appmanifest_*.acf."""
+    cur = filepath.parent
+    for _ in range(5):
+        app_txt = cur / "steam_appid.txt"
+        if app_txt.is_file():
+            try:
+                val = app_txt.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[0].strip()
+                if val.isdigit() and int(val) > 0:
+                    return val
+            except Exception:
+                pass
+        if cur.parent.name.lower() == "common" and cur.parent.parent.name.lower() == "steamapps":
+            steamapps = cur.parent.parent
+            install_dir_name = cur.name
+            for acf in steamapps.glob("appmanifest_*.acf"):
+                try:
+                    txt = acf.read_text(encoding="utf-8", errors="ignore")
+                    m_inst = re.search(r'"installdir"\s+"([^"]+)"', txt)
+                    if m_inst and m_inst.group(1) == install_dir_name:
+                        m_id = re.search(r'"appid"\s+"(\d+)"', txt)
+                        if m_id:
+                            return m_id.group(1)
+                except OSError:
+                    pass
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return ""
+
+
+def ensure_steam_bridge(prefix: Path) -> None:
+    """Populate Steamworks client DLLs in shared Wine/Proton prefix so Steam API games don't crash."""
+    steam_roots = [
+        Path(os.path.expanduser("~/.local/share/Steam")),
+        Path(os.path.expanduser("~/.steam/root")),
+    ]
+    src_root = next((p for p in steam_roots if p.is_dir()), None)
+    if not src_root:
+        return
+    dst_dir = prefix / "drive_c" / "Program Files (x86)" / "Steam"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    candidates = [
+        src_root / "legacycompat" / "steamclient64.dll",
+        src_root / "legacycompat" / "steamclient.dll",
+        src_root / "steamclient64.dll",
+        src_root / "steamclient.dll",
+        src_root / "Steam.dll",
+        src_root / "GameOverlayRenderer64.dll",
+    ]
+    for src in candidates:
+        if not src.is_file():
+            continue
+        dst = dst_dir / src.name
+        try:
+            if not dst.exists() or src.stat().st_mtime > dst.stat().st_mtime + 1:
+                shutil.copy2(src, dst)
+        except OSError:
+            pass
+
+
+def has_nvidia_gpu() -> bool:
+    try:
+        out = subprocess.check_output(["lspci"], text=True, timeout=3, stderr=subprocess.DEVNULL)
+        return "nvidia" in out.lower()
+    except Exception:
+        return False
+
+
+def ensure_gui_display_env(env: dict) -> None:
+    if not env.get("DISPLAY"):
+        x_dir = Path("/tmp/.X11-unix")
+        if x_dir.is_dir():
+            xs = sorted(p.name[1:] for p in x_dir.iterdir() if p.name.startswith("X") and p.name[1:].isdigit())
+            if xs:
+                env["DISPLAY"] = f":{xs[0]}"
+    env.pop("QSG_RENDER_LOOP", None)
+    env.pop("MALLOC_ARENA_MAX", None)
+    env.pop("QT_QPA_GENERIC_PLUGINS", None)
+
+
+def build_base_env(prefix: Path, runner: dict, filepath: Path | None = None) -> dict:
+    SHADER_CACHE.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    ensure_gui_display_env(env)
+    env["WINEPREFIX"] = str(prefix)
+    env["WINEDEBUG"] = "-all"
+    # Prefer NTSYNC when kernel supports /dev/ntsync; otherwise fall back to ESYNC (never both!)
+    if Path("/dev/ntsync").exists():
+        env["WINENTSYNC"] = "1"
+        env.pop("WINEESYNC", None)
+    else:
+        env.pop("WINENTSYNC", None)
+        env["WINEESYNC"] = "1"
+    env["STAGING_SHARED_MEMORY"] = "1"
+    env["DXVK_STATE_CACHE_PATH"] = str(SHADER_CACHE)
+    env["__GL_SHADER_DISK_CACHE_PATH"] = str(SHADER_CACHE)
+    env["MESA_SHADER_CACHE_DIR"] = str(SHADER_CACHE)
+
+    if runner["kind"] == "proton":
+        if has_nvidia_gpu():
+            env["PROTON_ENABLE_NVAPI"] = "1"
+        else:
+            env.pop("PROTON_ENABLE_NVAPI", None)
+        steam_appid = detect_steam_appid(filepath) if filepath else ""
+        if steam_appid:
+            env["GAMEID"] = f"umu-{steam_appid}"
+            env["STORE"] = "steam"
+            env["SteamAppId"] = steam_appid
+            env["SteamGameId"] = steam_appid
+        else:
+            env["GAMEID"] = "0"
+        if filepath:
+            env["STEAM_COMPAT_INSTALL_PATH"] = str(resolve_game_root(filepath))
+        steam_dir = Path(os.path.expanduser("~/.local/share/Steam"))
+        if steam_dir.is_dir():
+            env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(steam_dir)
+            mounts = env.get("STEAM_COMPAT_MOUNTS", "")
+            if str(steam_dir) not in mounts:
+                env["STEAM_COMPAT_MOUNTS"] = f"{mounts}:{steam_dir}".strip(":")
+        if runner["id"].startswith("proton:"):
+            env["PROTONPATH"] = runner["path"]
+        else:
+            env.pop("PROTONPATH", None)
+    return env
+
+
+def ensure_dark_theme(prefix: Path, env: dict) -> None:
+    # NEVER run system `wine regedit` against a Proton prefix (breaks prefix version!)
+    if env.get("PROTONPATH") or (prefix / "pfx").is_dir():
+        return
+    stamp = prefix / ".anid_theme_mtime"
+    if not THEME_REG.is_file() or not shutil.which("wine"):
+        return
+    reg_mtime = str(int(THEME_REG.stat().st_mtime))
+    if stamp.is_file() and stamp.read_text().strip() == reg_mtime:
+        return
+    try:
+        subprocess.run(
+            ["wine", "regedit", "/S", str(THEME_REG)],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        stamp.write_text(reg_mtime)
+    except Exception:
+        pass
+
+
+def emit_progress(stage: str, percent: int, message: str, done: bool = False, extra: dict | None = None) -> None:
+    payload = {"stage": stage, "percent": percent, "message": message, "done": done}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload), flush=True)
+
+
+def apply_tricks(prefix: Path, env: dict, tricks: list[str], stream_json: bool = False) -> bool:
+    if not tricks:
+        return True
+    verbs_file = prefix / ".installed_verbs.json"
+    installed = set()
+    if verbs_file.is_file():
+        try:
+            installed = set(json.loads(verbs_file.read_text()))
+        except Exception:
+            installed = set()
+
+    pending = [t.strip() for t in tricks if t.strip() and t.strip() not in installed]
+    if not pending:
+        if stream_json:
+            emit_progress("tricks", 100, "Required runtime libraries already installed", done=True)
+        return True
+
+    # Use protontricks for Proton prefixes; never run plain winetricks with system wine on Proton!
+    is_proton = bool(env.get("PROTONPATH") or (prefix / "pfx").is_dir())
+    if is_proton:
+        if stream_json:
+            emit_progress("tricks", 100, "Proton manages runtime deps directly (skipping system winetricks)", done=True)
+        return True
+    tool = shutil.which("winetricks")
+    if not tool:
+        if stream_json:
+            emit_progress("error", 100, "winetricks is not installed on this system", done=True)
+        return False
+
+    total = len(pending)
+    for idx, verb in enumerate(pending):
+        pct = int(15 + (idx / max(total, 1)) * 75)
+        if stream_json:
+            emit_progress("tricks", pct, f"Applying {verb} ({idx + 1}/{total})…")
+        else:
+            subprocess.run(["notify-send", "Anid WAM", f"Installing Windows runtime: {verb}…", "-t", "3000"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        res = subprocess.run(
+            [tool, "-q", verb],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=300,
+        )
+        if res.returncode == 0:
+            installed.add(verb)
+            verbs_file.write_text(json.dumps(sorted(installed), indent=2))
+        else:
+            sys.stderr.write(f"[anid-wam] winetricks {verb} failed: {res.stderr[:200]}\n")
+
+    if stream_json:
+        emit_progress("tricks", 100, f"Applied runtime packages: {', '.join(pending)}", done=True)
+    return True
+
+
+def snapshot_lnk_files(prefix: Path) -> set[Path]:
+    found: set[Path] = set()
+    drive_c = prefix / "drive_c"
+    if drive_c.is_dir():
+        for pattern in (
+            "ProgramData/Microsoft/Windows/Start Menu/**/*.lnk",
+            "users/*/AppData/Roaming/Microsoft/Windows/Start Menu/**/*.lnk",
+            "users/*/Desktop/*.lnk",
+        ):
+            found.update(drive_c.glob(pattern))
+    host_desktop = Path(os.path.expanduser("~/Desktop"))
+    if host_desktop.is_dir():
+        found.update(host_desktop.glob("*.lnk"))
+    return found
+
+
+def parse_lnk_target(lnk_path: Path, prefix: Path) -> Path | None:
+    """Best-effort pure-Python Windows Shell Link (.lnk) target path resolver."""
+    try:
+        data = lnk_path.read_bytes()
+    except OSError:
+        return None
+
+    # Search ASCII & UTF-16LE C:\...\.exe strings cleanly
+    candidates: list[str] = []
+    for m in re.finditer(rb"([A-Za-z]:\\[^\x00\"<>|\r\n]+?\.exe)", data, re.IGNORECASE):
+        candidates.append(m.group(1).decode("latin1", errors="ignore"))
+    for m in re.finditer(rb"(?:[A-Za-z]\x00:\x00\\\x00(?:[^\x00]\x00){3,160}?\.\x00e\x00x\x00e\x00)", data, re.IGNORECASE):
+        candidates.append(m.group(0).decode("utf-16le", errors="ignore"))
+
+    linux_user = os.environ.get("USER") or Path.home().name
+    search_prefixes = [prefix]
+    for alt in (PREFIXES_DIR / "shared-app", PREFIXES_DIR / "shared-game"):
+        if alt != prefix and alt.is_dir():
+            search_prefixes.append(alt)
+
+    for win_path in candidates:
+        if "unins" in win_path.lower():
+            continue
+        rel = win_path[3:].replace("\\", "/")
+        rel_variants: list[str] = []
+        if rel.lower().startswith("users/steamuser/"):
+            rel_variants.append(f"users/{linux_user}/" + rel[len("users/steamuser/"):])
+        rel_variants.append(rel)
+        for pref in search_prefixes:
+            for rv in rel_variants:
+                cand = pref / "drive_c" / rv
+                if cand.is_file():
+                    return cand.resolve()
+    return None
+
+
+def extract_exe_icon(target_exe: Path, out_png: Path) -> bool:
+    """Extract highest-res PNG icon via icoutils or embedded PE PNG resources."""
+    if shutil.which("wrestool") and shutil.which("icotool"):
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                subprocess.run(["wrestool", "-x", "-t", "14", f"--output={td}", str(target_exe)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                icos = list(Path(td).glob("*.ico"))
+                if icos:
+                    subprocess.run(["icotool", "-x", "-o", td, str(icos[0])],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                    pngs = sorted(Path(td).glob("*.png"), key=lambda p: p.stat().st_size, reverse=True)
+                    if pngs:
+                        shutil.copy2(pngs[0], out_png)
+                        return True
+        except Exception:
+            pass
+
+    # Pure-Python embedded PNG fallback from PE binary
+    try:
+        blob = target_exe.read_bytes()
+        png_sig = b"\x89PNG\r\n\x1a\n"
+        iend_sig = b"IEND\xaeB`\x82"
+        best = b""
+        pos = 0
+        while True:
+            idx = blob.find(png_sig, pos)
+            if idx < 0:
+                break
+            end = blob.find(iend_sig, idx + 8)
+            if end > idx:
+                chunk = blob[idx:end + len(iend_sig)]
+                if 512 <= len(chunk) <= 2 * 1024 * 1024 and len(chunk) > len(best):
+                    best = chunk
+                pos = end + len(iend_sig)
+            else:
+                pos = idx + 8
+        if best:
+            out_png.write_bytes(best)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def infer_prefix_runner(exe_path: Path) -> tuple[str, str]:
+    s = str(exe_path)
+    if "/shared-game/" in s:
+        return "shared-game", ""
+    return "shared-app", "wine-system"
+
+
+def register_installed_shortcuts(prefix: Path, new_lnks: set[Path], fallback_dir: Path | None = None) -> list[dict]:
+    """Create AnidOS Launcher .desktop entries for newly installed Windows shortcuts."""
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    registered: list[dict] = []
+    seen_slugs: set[str] = set()
+
+    for lnk in sorted(new_lnks):
+        if "unins" in lnk.stem.lower():
+            continue
+        slug = re.sub(r"[^a-z0-9]+", "-", lnk.stem.lower()).strip("-") or "windows-app"
+        if slug in seen_slugs:
+            continue
+        target_exe = parse_lnk_target(lnk, prefix)
+        if not target_exe:
+            continue
+        seen_slugs.add(slug)
+        icon_name = "applications-system"
+        ico_out = ICONS_DIR / f"anid-wam-{slug}.png"
+        if extract_exe_icon(target_exe, ico_out):
+            icon_name = str(ico_out)
+
+        space, runner_hint = infer_prefix_runner(target_exe)
+        runner_flag = f" --runner {shlex.quote(runner_hint)}" if runner_hint else ""
+        desktop_file = APPS_DIR / f"anid-wam-{slug}.desktop"
+        desktop_file.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            f"Name={lnk.stem}\n"
+            f"Exec=anid-wam --launch --mode app --space {space}{runner_flag} \"{target_exe}\"\n"
+            f"Icon={icon_name}\n"
+            "Terminal=false\n"
+            "Categories=Utility;Application;\n"
+            "Comment=Windows App via Anid WAM\n"
+            "X-Anid-Manager=wam\n"
+            f"X-Anid-Space={space}\n",
+            encoding="utf-8",
+        )
+        registered.append({"name": lnk.stem, "exe": str(target_exe), "desktop": str(desktop_file)})
+
+    if registered and shutil.which("qs"):
+        subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return registered
+
+
+def sync_all_shortcuts() -> list[dict]:
+    """Scan all shared WAM prefixes and ~/Desktop/*.lnk to populate App Launcher."""
+    lnks: set[Path] = set()
+    ref_prefix = PREFIXES_DIR / "shared-app"
+    for pname in ("shared-app", "shared-game"):
+        p = PREFIXES_DIR / pname
+        if p.is_dir():
+            lnks.update(snapshot_lnk_files(p))
+            ref_prefix = p
+    return register_installed_shortcuts(ref_prefix, lnks)
+
+
+def signal_memory_reclaim(prefix: Path, env: dict) -> None:
+    """Reclaim idle wineserver and notify anid-routerd to trim buffers."""
+    try:
+        sock_path = f"/run/user/{os.getuid()}/anid/router.sock"
+        if os.path.exists(sock_path):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(1.0)
+                s.connect(sock_path)
+                s.sendall(b'{"action":"evict_memory"}')
+    except OSError:
+        pass
+    # Keep wineserver tidy when process exits if requested
+    if shutil.which("wineserver"):
+        subprocess.run(["wineserver", "-w"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def to_windows_path(filepath: Path, env: dict) -> str:
+    if shutil.which("winepath"):
+        try:
+            r = subprocess.run(["winepath", "-w", str(filepath)], env=env, capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except Exception:
+            pass
+    return "Z:" + str(filepath).replace("/", "\\")
+
+
+def _watch_lnks_worker(snap_file: Path, prefix: Path) -> None:
+    """Poll briefly in background to harvest shortcuts dropped by async downloaders/setups."""
+    try:
+        before = {Path(p) for p in json.loads(snap_file.read_text(encoding="utf-8"))}
+    except Exception:
+        before = set()
+
+    try:
+        for delay in (8, 14, 24):
+            time.sleep(delay)
+            after = snapshot_lnk_files(prefix)
+            new_lnks = after - before
+            if new_lnks:
+                regs = register_installed_shortcuts(prefix, new_lnks)
+                before = after
+                if regs:
+                    subprocess.run(
+                        ["notify-send", "Anid WAM", f"Installed {regs[0]['name']} — added to App Launcher"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+    finally:
+        try:
+            snap_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def install_and_launch_msix(
+    filepath: Path,
+    prefix: Path,
+    runner: dict,
+    env: dict,
+    space: str,
+    extra_args: list[str],
+    stream_json: bool = False,
+) -> int:
+    """Extract .msix/.msixbundle/.appx/.appxbundle into shared WindowsApps, register Launcher app, and run."""
+    if stream_json:
+        emit_progress("extract", 25, f"Unpacking {filepath.name} into shared WindowsApps…")
+
+    meta, inner_zf, bundle_zf = _open_msix_package(filepath)
+    try:
+        pkg_id = _sanitize_msix_part(meta["identityName"], filepath.stem)
+        pkg_ver = _sanitize_msix_part(meta["version"], "1.0.0.0")
+        win_apps_dir = prefix / "drive_c" / "Program Files" / "WindowsApps"
+        install_dir = (win_apps_dir / f"{pkg_id}_{pkg_ver}").resolve()
+        win_apps_dir.mkdir(parents=True, exist_ok=True)
+        if install_dir.exists():
+            shutil.rmtree(install_dir, ignore_errors=True)
+        install_dir.mkdir(parents=True, exist_ok=True)
+
+        for member in inner_zf.infolist():
+            if member.is_dir():
+                continue
+            rel = member.filename.replace("\\", "/").lstrip("/")
+            if not rel or rel.lower().startswith(("appxsignature", "[content_types]", "appxmetadata/")):
+                continue
+            dest = (install_dir / rel).resolve()
+            if not str(dest).startswith(str(install_dir) + "/"):
+                continue  # Guard against ZipSlip traversal
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with inner_zf.open(member, "r") as src, dest.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+        slug = re.sub(r"[^a-z0-9]+", "-", (meta["displayName"] or pkg_id).lower()).strip("-") or "msix-app"
+        ICONS_DIR.mkdir(parents=True, exist_ok=True)
+        icon_out = ICONS_DIR / f"anid-wam-msix-{slug}.png"
+        has_icon = _extract_msix_logo(inner_zf, meta["logoCandidates"], icon_out)
+    finally:
+        inner_zf.close()
+        if bundle_zf:
+            bundle_zf.close()
+
+    # Locate target executable inside unpacked WindowsApps directory
+    target_exe: Path | None = None
+    if meta["executable"]:
+        cand = install_dir / meta["executable"]
+        if cand.is_file():
+            target_exe = cand
+        else:
+            want = meta["executable"].lower()
+            for f in install_dir.rglob("*.exe"):
+                if str(f.relative_to(install_dir)).replace("\\", "/").lower() == want:
+                    target_exe = f
+                    break
+    if not target_exe:
+        exes = sorted(install_dir.rglob("*.exe"), key=lambda p: (len(p.parts), len(p.name)))
+        target_exe = exes[0] if exes else None
+
+    if target_exe and not has_icon:
+        has_icon = extract_exe_icon(target_exe, icon_out)
+    icon_val = str(icon_out) if has_icon else "applications-system"
+
+    # Install any dependencies required by the unpacked executable itself
+    if target_exe:
+        pe_inner = parse_pe_info(target_exe)
+        inner_tricks = detect_tricks(pe_inner, scan_dir_indicators(target_exe.parent))
+        if inner_tricks:
+            if stream_json:
+                emit_progress("deps", 55, f"Installing runtime dependencies ({', '.join(inner_tricks)})…")
+            apply_tricks(prefix, env, inner_tricks, stream_json=False)
+
+    if stream_json:
+        emit_progress("register", 80, f"Registering {meta['displayName']} in App Launcher…")
+
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    desktop_file = APPS_DIR / f"anid-wam-msix-{slug}.desktop"
+    runner_flag = f" --runner {shlex.quote(runner['id'])}" if runner.get("id") and runner["id"] != "wine-system" else ""
+    exec_line = (
+        f'anid-wam --launch --mode app --space {space}{runner_flag} "{target_exe}"'
+        if target_exe
+        else f'anid-wam --gui "{filepath}"'
+    )
+    desktop_file.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={meta['displayName']}\n"
+        f"Exec={exec_line}\n"
+        f"Icon={icon_val}\n"
+        "Terminal=false\n"
+        "Categories=Utility;Application;\n"
+        f"Comment={meta['description'] or 'Windows MSIX App via Anid WAM'}\n"
+        "X-Anid-Manager=wam\n"
+        "X-Anid-Format=msix\n"
+        f"X-Anid-Space={space}\n"
+        f"X-Anid-InstallDir={install_dir}\n"
+        f"X-Anid-Source={filepath}\n",
+        encoding="utf-8",
+    )
+
+    if shutil.which("qs"):
+        subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    if target_exe:
+        wine_bin = runner.get("path") or "wine"
+        if runner["kind"] == "proton" and shutil.which("umu-run"):
+            cmd = ["umu-run", str(target_exe)] + extra_args
+        elif runner["kind"] == "proton":
+            cmd = [str(Path(runner["path"]) / "proton"), "run", str(target_exe)] + extra_args
+        else:
+            cmd = [wine_bin, str(target_exe)] + extra_args
+        subprocess.Popen(cmd, env=env, cwd=str(target_exe.parent), start_new_session=True)
+
+    subprocess.run(
+        ["notify-send", "Anid WAM", f"Installed {meta['displayName']} (MSIX) — added to App Launcher"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if stream_json:
+        emit_progress(
+            "done",
+            100,
+            f"Installed {meta['displayName']} to WindowsApps & launched",
+            done=True,
+            extra={"desktop": str(desktop_file), "installDir": str(install_dir)},
+        )
+    return 0
+
+
+def launch_target(
+    filepath: Path,
+    mode: str,
+    runner_id: str,
+    tricks: list[str],
+    space: str,
+    use_gamescope: bool,
+    extra_args: list[str],
+    stream_json: bool = False,
+) -> int:
+    if mode == "vm" or runner_id == "vm:tiny11":
+        tiny11_bin = Path(os.path.expanduser("~/.local/bin/atrium-tiny11-vm"))
+        if not tiny11_bin.is_file():
+            if stream_json:
+                emit_progress("error", 0, "atrium-tiny11-vm runner is missing", done=True)
+            return 1
+        proc = subprocess.Popen([str(tiny11_bin), "run", str(filepath)])
+        return proc.wait()
+
+    if filepath.suffix.lower() in MSIX_EXTS or mode == "msix":
+        eff_space = space or "shared-app"
+        prefix = resolve_prefix(eff_space, "app")
+        runner = resolve_runner(runner_id or "wine-system", "app")
+        env = build_base_env(prefix, runner)
+        if stream_json:
+            emit_progress("prep", 10, f"Preparing {runner['label']} in {prefix.name}…")
+        ensure_dark_theme(prefix, env)
+        if tricks:
+            apply_tricks(prefix, env, tricks, stream_json=False)
+        return install_and_launch_msix(filepath, prefix, runner, env, eff_space, extra_args, stream_json=stream_json)
+
+    prefix = resolve_prefix(space, mode)
+    runner = resolve_runner(runner_id, mode)
+    env = build_base_env(prefix, runner, filepath)
+    wine_bin = runner.get("path") if runner["kind"] == "wine" and runner.get("path") else "wine"
+    launch_cwd = resolve_game_root(filepath) if mode == "game" else filepath.parent
+
+    if stream_json:
+        emit_progress("prep", 15, f"Preparing {runner['label']} in {prefix.name}…")
+
+    ensure_dark_theme(prefix, env)
+    if mode == "game" or runner["kind"] == "proton":
+        ensure_steam_bridge(prefix)
+
+    # Auto + requested dependency installation
+    if tricks:
+        apply_tricks(prefix, env, tricks, stream_json=False)
+
+    before_lnks = snapshot_lnk_files(prefix) if mode in ("installer", "app", "game") else set()
+    cmd: list[str] = []
+
+    if mode == "batch":
+        win_bat = to_windows_path(filepath, env)
+        if shutil.which("kitty"):
+            cmd = ["kitty", "--title", f"Anid WAM: {filepath.name}", "-e", wine_bin, "cmd", "/c", win_bat] + extra_args
+        else:
+            cmd = ["wineconsole", "cmd", "/c", win_bat] + extra_args
+    elif mode == "cli":
+        if shutil.which("kitty"):
+            cmd = ["kitty", "--title", f"Anid WAM CLI: {filepath.name}", "-e", wine_bin, str(filepath)] + extra_args
+        else:
+            cmd = [wine_bin, str(filepath)] + extra_args
+    elif mode == "installer":
+        if filepath.suffix.lower() == ".msi":
+            win_msi = to_windows_path(filepath, env)
+            cmd = [wine_bin, "msiexec", "/i", win_msi] + extra_args
+        elif runner["kind"] == "proton" and shutil.which("umu-run"):
+            cmd = ["umu-run", str(filepath)] + extra_args
+        else:
+            cmd = [wine_bin, str(filepath)] + extra_args
+    else:
+        if mode == "game" and use_gamescope and shutil.which("gamescope"):
+            cmd += ["gamescope", "-f", "--adaptive-sync", "--"]
+        if runner["kind"] == "proton" and shutil.which("umu-run"):
+            cmd += ["umu-run", str(filepath)] + extra_args
+        elif runner["kind"] == "proton":
+            cmd += [str(Path(runner["path"]) / "proton"), "run", str(filepath)] + extra_args
+        else:
+            cmd += [wine_bin, str(filepath)] + extra_args
+
+    if stream_json:
+        emit_progress("launch", 80, f"Launching {filepath.name} ({mode})…")
+
+    if mode == "installer":
+        proc = subprocess.Popen(cmd, env=env, cwd=str(filepath.parent))
+        rc = proc.wait()
+        after_lnks = snapshot_lnk_files(prefix)
+        new_lnks = after_lnks - before_lnks
+        regs = register_installed_shortcuts(prefix, new_lnks)
+        signal_memory_reclaim(prefix, env)
+        # Detect MSIX / Authenticode bootstrapper failures (e.g., Claude Setup.exe 0x800B0003)
+        msix_error = False
+        temp_dir = prefix / "drive_c" / "users" / os.environ.get("USER", "sadman") / "AppData" / "Local" / "Temp"
+        if temp_dir.is_dir():
+            now_ts = time.time()
+            for logf in sorted(temp_dir.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)[:4]:
+                try:
+                    if now_ts - logf.stat().st_mtime > 600:
+                        continue
+                    txt = logf.read_text(encoding="utf-8", errors="ignore")[-8192:]
+                    if any(tok in txt for tok in ("0x800B0003", "MSIX signature", "Add-AppxPackage", "wasn't installed")):
+                        msix_error = True
+                        break
+                except OSError:
+                    pass
+        if rc != 0 or msix_error:
+            if msix_error:
+                msg = f"{filepath.name} uses a signed MSIX package that Wine cannot verify (HRESULT 0x800B0003). Run it in the Tiny11 Windows VM instead."
+            else:
+                msg = f"Installer failed (exit code {rc}) — no app was installed."
+            if stream_json:
+                emit_progress("error", 100, msg, done=False, error=True, extra={"suggestVm": msix_error, "exitCode": rc, "registered": regs})
+            else:
+                subprocess.run(["notify-send", "Atrium WAM", msg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return rc if rc != 0 else 1
+        if stream_json:
+            msg = f"Installer finished ({len(regs)} app shortcut(s) added to Launcher)" if regs else "Installer finished"
+            emit_progress("done", 100, msg, done=True, extra={"registered": regs})
+        elif regs:
+            subprocess.run(["notify-send", "Atrium WAM", f"Installed {regs[0]['name']} — added to App Launcher"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return rc
+
+    subprocess.Popen(cmd, env=env, cwd=str(launch_cwd), start_new_session=True)
+    # Generic async shortcut watcher so web-downloaders launched in app/game mode still populate Launcher
+    if mode in ("app", "game"):
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            snap_file = CACHE_DIR / f"watch-lnks-{os.getpid()}-{int(time.time())}.json"
+            snap_file.write_text(json.dumps([str(p) for p in before_lnks]), encoding="utf-8")
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "--watch-lnks", str(snap_file), "--watch-prefix", str(prefix)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
+    if stream_json:
+        emit_progress("done", 100, f"Started {filepath.name} in {mode} mode", done=True)
+    return 0
+
+
+def open_gui(filepath: Path) -> int:
+    if shutil.which("qs"):
+        res = subprocess.run(["qs", "ipc", "call", "runner", "open", "wam", str(filepath)], capture_output=True, text=True)
+        if res.returncode == 0:
+            return 0
+    # Fallback direct launch if Quickshell is unavailable
+    info = inspect_target(filepath)
+    return launch_target(filepath, info["detectedMode"], "", info["recommendedTricks"], "shared-app", False, [])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="anid-wam", description="AnidOS Windows App Manager")
+    parser.add_argument("file", nargs="?", help="Windows .exe, .msi, .msix, .msixbundle, .bat, or .cmd file")
+    parser.add_argument("extra_args", nargs=argparse.REMAINDER)
+    parser.add_argument("--inspect", action="store_true", help="Print JSON inspection result and exit")
+    parser.add_argument("--list-runners", action="store_true", help="Print installed Proton/Wine runners JSON")
+    parser.add_argument("--sync-shortcuts", action="store_true", help="Harvest Windows Start Menu & Desktop shortcuts into Launcher")
+    parser.add_argument("--watch-lnks", metavar="SNAP_JSON", help=argparse.SUPPRESS)
+    parser.add_argument("--watch-prefix", metavar="DIR", help=argparse.SUPPRESS)
+    parser.add_argument("--apply-tricks", metavar="VERBS", help="Comma-separated winetricks verbs to apply")
+    parser.add_argument("--launch", action="store_true", help="Launch directly using supplied flags")
+    parser.add_argument("--gui", action="store_true", help="Force opening the WAM floating GUI")
+    parser.add_argument("--mode", choices=["game", "app", "installer", "msix", "cli", "batch", "vm"])
+    parser.add_argument("--runner", default="")
+    parser.add_argument("--tricks", default="")
+    parser.add_argument("--space", choices=["shared-app", "shared-game"], default="")
+    parser.add_argument("--gamescope", action="store_true")
+    parser.add_argument("--remember", action="store_true")
+    parser.add_argument("--json-progress", action="store_true")
+    args = parser.parse_args()
+
+    if args.watch_lnks:
+        pref = Path(args.watch_prefix) if args.watch_prefix else (PREFIXES_DIR / "shared-app")
+        _watch_lnks_worker(Path(args.watch_lnks), pref)
+        return
+
+    if args.list_runners:
+        print(json.dumps({"ok": True, "runners": list_runners()}))
+        return
+
+    if args.sync_shortcuts:
+        regs = sync_all_shortcuts()
+        print(json.dumps({"ok": True, "registered": regs}))
+        return
+
+    if args.apply_tricks:
+        space = args.space or "shared-app"
+        prefix = resolve_prefix(space, "app" if space == "shared-app" else "game")
+        runner = resolve_runner(args.runner, "game" if space == "shared-game" else "app")
+        env = build_base_env(prefix, runner)
+        verbs = [v.strip() for v in args.apply_tricks.split(",") if v.strip()]
+        ok = apply_tricks(prefix, env, verbs, stream_json=args.json_progress or True)
+        sys.exit(0 if ok else 1)
+
+    if not args.file:
+        parser.print_help()
+        sys.exit(1)
+
+    filepath = Path(args.file).expanduser().resolve()
+    if not filepath.is_file():
+        print(json.dumps({"ok": False, "error": f"File not found: {filepath}"}), file=sys.stderr)
+        sys.exit(1)
+
+    if args.inspect:
+        print(json.dumps(inspect_target(filepath)))
+        return
+
+    info = inspect_target(filepath)
+
+    if args.launch:
+        mode = args.mode or info["detectedMode"]
+        tricks = [t.strip() for t in args.tricks.split(",") if t.strip()] if args.tricks else info["recommendedTricks"]
+        space = args.space or ("shared-game" if mode == "game" else "shared-app")
+        if args.remember and info["sha256"]:
+            ensure_db()
+            with sqlite3.connect(RULES_DB) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO rules (sha256, path, mode, runner, tricks, space, gamescope) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (info["sha256"], str(filepath), mode, args.runner, ",".join(tricks), space, 1 if args.gamescope else 0),
+                )
+        rc = launch_target(filepath, mode, args.runner, tricks, space, args.gamescope, args.extra_args, stream_json=args.json_progress)
+        sys.exit(rc)
+
+    if args.gui:
+        sys.exit(open_gui(filepath))
+
+    # Auto dispatch based on saved rule -> batch -> high-confidence -> GUI fallback
+    saved = info.get("savedRule")
+    if saved:
+        rc = launch_target(
+            filepath,
+            saved["mode"],
+            saved["runner"],
+            saved["tricks"] or info["recommendedTricks"],
+            saved["space"],
+            saved["gamescope"],
+            args.extra_args,
+        )
+        sys.exit(rc)
+
+    if info["confidence"] == "high":
+        rc = launch_target(
+            filepath,
+            info["detectedMode"],
+            "",
+            info["recommendedTricks"],
+            "shared-game" if info["detectedMode"] == "game" else "shared-app",
+            False,
+            args.extra_args,
+        )
+        sys.exit(rc)
+
+    sys.exit(open_gui(filepath))
+
+
+if __name__ == "__main__":
+    main()

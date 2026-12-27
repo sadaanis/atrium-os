@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""AnidOS Linux App Manager (LAM).
+
+Automatically integrates .AppImage bundles into the system App Launcher and
+converts/installs .deb, .rpm, and .flatpak/.flatpakref packages natively onto
+AnidOS (Arch/CachyOS .pkg.tar.zst + pacman -U).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LAM_DIR = Path(os.path.expanduser("~/.local/share/anid/lam"))
+APPIMAGE_DIR = LAM_DIR / "appimages"
+PKG_OUT_DIR = Path(os.path.expanduser("~/.cache/anid/lam/packages"))
+APPS_DIR = Path(os.path.expanduser("~/.local/share/applications"))
+ICONS_DIR = Path(os.path.expanduser("~/.local/share/icons/hicolor/128x128/apps"))
+
+
+def emit(stage: str, percent: int, message: str, done: bool = False, extra: dict | None = None) -> None:
+    payload = {"stage": stage, "percent": percent, "message": message, "done": done}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload), flush=True)
+
+
+def sanitize_pkgname(name: str) -> str:
+    clean = re.sub(r"[^a-z0-9@._+-]", "-", name.lower()).strip("-.")
+    return clean or "anid-converted-pkg"
+
+
+def extract_deb_to_tree(deb_path: Path, stage_dir: Path) -> dict:
+    """Extract .deb archive using ar + bsdtar cleanly without external tools."""
+    meta = {"name": deb_path.stem, "version": "1.0-1", "desc": "Converted Debian package", "arch": "x86_64"}
+    with tempfile.TemporaryDirectory(prefix="anid-deb-") as td:
+        tdir = Path(td)
+        subprocess.run(["ar", "x", str(deb_path)], cwd=tdir, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ctrl_archives = list(tdir.glob("control.tar*"))
+        data_archives = list(tdir.glob("data.tar*"))
+        if ctrl_archives:
+            ctrl_dir = tdir / "ctrl"
+            ctrl_dir.mkdir()
+            subprocess.run(["bsdtar", "-xf", str(ctrl_archives[0]), "-C", str(ctrl_dir)], check=True)
+            ctrl_file = ctrl_dir / "control"
+            if ctrl_file.is_file():
+                for line in ctrl_file.read_text(errors="ignore").splitlines():
+                    if line.startswith("Package:"):
+                        meta["name"] = sanitize_pkgname(line.split(":", 1)[1].strip())
+                    elif line.startswith("Version:"):
+                        v = re.sub(r"[^A-Za-z0-9._+]", ".", line.split(":", 1)[1].strip()).strip(".")
+                        meta["version"] = f"{v}-1" if "-" not in v else v
+                    elif line.startswith("Description:"):
+                        meta["desc"] = line.split(":", 1)[1].strip()[:120]
+                    elif line.startswith("Architecture:"):
+                        a = line.split(":", 1)[1].strip()
+                        meta["arch"] = "any" if a == "all" else ("x86_64" if a in ("amd64", "x86_64") else a)
+        if data_archives:
+            subprocess.run(["bsdtar", "-xf", str(data_archives[0]), "-C", str(stage_dir)], check=True)
+    return meta
+
+
+def extract_rpm_to_tree(rpm_path: Path, stage_dir: Path) -> dict:
+    """Extract .rpm archive cleanly using bsdtar (libarchive handles RPM natively)."""
+    meta = {"name": sanitize_pkgname(rpm_path.stem), "version": "1.0-1", "desc": "Converted RPM package", "arch": "x86_64"}
+    subprocess.run(["bsdtar", "-xf", str(rpm_path), "-C", str(stage_dir)], check=True)
+    if shutil.which("rpm"):
+        try:
+            r = subprocess.run(
+                ["rpm", "-qp", "--qf", "%{NAME}\n%{VERSION}-%{RELEASE}\n%{SUMMARY}\n%{ARCH}", str(rpm_path)],
+                capture_output=True, text=True, timeout=5,
+            )
+            lines = r.stdout.splitlines()
+            if len(lines) >= 4:
+                meta["name"] = sanitize_pkgname(lines[0])
+                meta["version"] = re.sub(r"[^A-Za-z0-9._+-]", ".", lines[1]).strip(".") or "1.0-1"
+                meta["desc"] = lines[2][:120]
+                meta["arch"] = "any" if lines[3] == "noarch" else lines[3]
+        except Exception:
+            pass
+    return meta
+
+
+def normalize_arch_tree(stage_dir: Path) -> None:
+    """Merge Debian/Fedora /lib, /lib64, /sbin, /usr/lib64, /usr/sbin into Arch FHS (/usr/lib, /usr/bin)."""
+    mappings = [
+        (stage_dir / "lib", stage_dir / "usr/lib"),
+        (stage_dir / "lib64", stage_dir / "usr/lib"),
+        (stage_dir / "usr/lib64", stage_dir / "usr/lib"),
+        (stage_dir / "sbin", stage_dir / "usr/bin"),
+        (stage_dir / "usr/sbin", stage_dir / "usr/bin"),
+        (stage_dir / "bin", stage_dir / "usr/bin"),
+    ]
+    for src, dst in mappings:
+        if src.exists() and not src.is_symlink():
+            dst.mkdir(parents=True, exist_ok=True)
+            for item in list(src.iterdir()):
+                target = dst / item.name
+                if not target.exists():
+                    shutil.move(str(item), str(target))
+            shutil.rmtree(src, ignore_errors=True)
+
+
+def build_arch_pkg(pkg_path: Path, out_dir: Path) -> tuple[Path, dict]:
+    """Convert .deb or .rpm directly to an installable Arch .pkg.tar.zst package."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ext = pkg_path.suffix.lower()
+
+    # Use debtap if installed for .deb with dependency translation
+    if ext == ".deb" and shutil.which("debtap") and Path("/var/cache/debtap/pkgfile-db-exists").exists():
+        r = subprocess.run(["debtap", "-Q", str(pkg_path)], cwd=out_dir, capture_output=True, text=True, timeout=180)
+        built = sorted(out_dir.glob("*.pkg.tar*"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if r.returncode == 0 and built:
+            return built[0], {"name": built[0].name, "version": "", "desc": "Converted via debtap", "arch": "x86_64"}
+
+    with tempfile.TemporaryDirectory(prefix="anid-archpkg-") as td:
+        stage = Path(td)
+        if ext == ".deb":
+            meta = extract_deb_to_tree(pkg_path, stage)
+        elif ext == ".rpm":
+            meta = extract_rpm_to_tree(pkg_path, stage)
+        else:
+            raise ValueError(f"Cannot convert {ext} to Arch package")
+
+        normalize_arch_tree(stage)
+        total_size = sum(f.stat().st_size for f in stage.rglob("*") if f.is_file() and not f.is_symlink())
+        pkgver = meta["version"] if "-" in meta["version"] else f"{meta['version']}-1"
+        pkginfo = (
+            f"pkgname = {meta['name']}\n"
+            f"pkgbase = {meta['name']}\n"
+            f"pkgver = {pkgver}\n"
+            f"pkgdesc = {meta['desc']}\n"
+            f"url = https://anidos.local\n"
+            f"builddate = {int(os.path.getmtime(pkg_path))}\n"
+            f"packager = AnidOS LAM <lam@anidos.local>\n"
+            f"size = {total_size}\n"
+            f"arch = {meta['arch']}\n"
+            f"license = custom\n"
+        )
+        (stage / ".PKGINFO").write_text(pkginfo, encoding="utf-8")
+
+        out_pkg = out_dir / f"{meta['name']}-{pkgver}-{meta['arch']}.pkg.tar.zst"
+        subprocess.run(
+            ["bsdtar", "--zstd", "-cf", str(out_pkg), "-C", str(stage), "."],
+            check=True,
+        )
+        return out_pkg, meta
+
+
+def inspect_linux_file(filepath: Path) -> dict:
+    name_low = filepath.name.lower()
+    if name_low.endswith(".appimage"):
+        fmt = "AppImage"
+    elif name_low.endswith(".deb"):
+        fmt = "DEB"
+    elif name_low.endswith(".rpm"):
+        fmt = "RPM"
+    elif name_low.endswith(".flatpakref") or name_low.endswith(".flatpak"):
+        fmt = "Flatpak"
+    else:
+        fmt = filepath.suffix.lstrip(".").upper() or "PACKAGE"
+
+    app_title = filepath.stem.split("_")[0]
+    version = ""
+    if fmt == "DEB" and shutil.which("dpkg-deb"):
+        try:
+            r = subprocess.run(["dpkg-deb", "-f", str(filepath), "Package", "Version"], capture_output=True, text=True, timeout=3)
+            for line in r.stdout.splitlines():
+                if line.startswith("Package:"):
+                    app_title = line.split(":", 1)[1].strip() or app_title
+                elif line.startswith("Version:"):
+                    version = line.split(":", 1)[1].strip()
+        except Exception:
+            pass
+    elif fmt == "RPM" and shutil.which("rpm"):
+        try:
+            r = subprocess.run(["rpm", "-qp", "--qf", "%{NAME}\n%{VERSION}", str(filepath)], capture_output=True, text=True, timeout=3)
+            lines = r.stdout.splitlines()
+            if len(lines) >= 2:
+                app_title, version = lines[0], lines[1]
+        except Exception:
+            pass
+
+    action_label = (
+        "Integrate & Launch AppImage"
+        if fmt == "AppImage"
+        else ("Install Flatpak App" if fmt == "Flatpak" else f"Convert {fmt} & Install to System")
+    )
+    return {
+        "ok": True,
+        "manager": "lam",
+        "path": str(filepath),
+        "name": filepath.name,
+        "appName": app_title,
+        "version": version,
+        "format": fmt,
+        "sizeBytes": filepath.stat().st_size if filepath.exists() else 0,
+        "actionLabel": action_label,
+    }
+
+
+def integrate_and_run_appimage(filepath: Path) -> int:
+    APPIMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    ICONS_DIR.mkdir(parents=True, exist_ok=True)
+
+    slug = re.sub(r"[^a-z0-9]+", "-", filepath.stem.lower()).strip("-") or "appimage"
+    dest = APPIMAGE_DIR / f"{slug}.AppImage"
+    emit("stage", 25, f"Storing AppImage cleanly in library ({dest.name})…")
+    if filepath.resolve() != dest.resolve():
+        shutil.copy2(filepath, dest)
+    dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    app_title = filepath.stem.replace("-", " ").replace("_", " ").title()
+    orig_comment = ""
+    categories = "Utility;Application;"
+    startup_wm_class = ""
+    mime_type = ""
+    icon_name = "application-x-executable"
+
+    emit("extract", 55, "Extracting embedded .desktop entry & icon…")
+    extract_env = os.environ.copy()
+    extract_env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    with tempfile.TemporaryDirectory(prefix="anid-ai-") as td:
+        tdir = Path(td)
+        # Extract root & nested .desktop entries plus icons (including symlink targets)
+        for pat in (
+            "*.desktop",
+            "usr/share/applications/*.desktop",
+            ".DirIcon",
+            "*.png",
+            "*.svg",
+            "usr/share/icons/hicolor/*/apps/*.png",
+            "usr/share/icons/hicolor/scalable/apps/*.svg",
+            "usr/share/pixmaps/*",
+        ):
+            try:
+                subprocess.run(
+                    [str(dest), "--appimage-extract", pat],
+                    cwd=tdir,
+                    env=extract_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                )
+            except Exception:
+                pass
+        sq = tdir / "squashfs-root"
+        icon_hint = ""
+        if sq.is_dir():
+            desktops = list(sq.glob("*.desktop")) + list(sq.glob("usr/share/applications/*.desktop"))
+            if desktops:
+                for line in desktops[0].read_text(errors="ignore").splitlines():
+                    if line.startswith("Name=") and not line.startswith("Name["):
+                        app_title = line.split("=", 1)[1].strip() or app_title
+                    elif line.startswith("Comment=") and not line.startswith("Comment["):
+                        orig_comment = line.split("=", 1)[1].strip()
+                    elif line.startswith("Categories="):
+                        c = line.split("=", 1)[1].strip()
+                        if c:
+                            categories = c if c.endswith(";") else (c + ";")
+                    elif line.startswith("StartupWMClass="):
+                        startup_wm_class = line.split("=", 1)[1].strip()
+                    elif line.startswith("MimeType="):
+                        mime_type = line.split("=", 1)[1].strip()
+                    elif line.startswith("Icon="):
+                        icon_hint = line.split("=", 1)[1].strip()
+
+            # Follow .DirIcon symlink if it points to a file not yet extracted
+            dir_icon = sq / ".DirIcon"
+            if dir_icon.is_symlink():
+                link_target = os.readlink(dir_icon).lstrip("./")
+                if link_target and not (sq / link_target).exists():
+                    try:
+                        subprocess.run(
+                            [str(dest), "--appimage-extract", link_target],
+                            cwd=tdir,
+                            env=extract_env,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=10,
+                        )
+                    except Exception:
+                        pass
+
+            candidates: list[Path] = []
+            if dir_icon.exists() and dir_icon.is_file():
+                candidates.append(dir_icon)
+            for p in list(sq.rglob("*.svg")) + list(sq.rglob("*.png")):
+                try:
+                    if p.exists() and p.is_file() and p.stat().st_size > 128:
+                        candidates.append(p)
+                except OSError:
+                    pass
+
+            def _icon_rank(p: Path):
+                real = p.resolve() if p.is_symlink() else p
+                name_match = bool(icon_hint and icon_hint.lower() in p.stem.lower())
+                is_svg = real.suffix.lower() == ".svg"
+                sz = real.stat().st_size if real.exists() and real.is_file() else 0
+                return (name_match, is_svg, sz)
+
+            candidates.sort(key=_icon_rank, reverse=True)
+            for ic in candidates:
+                real_ic = ic.resolve() if ic.is_symlink() else ic
+                if real_ic.exists() and real_ic.is_file():
+                    suffix = real_ic.suffix.lower()
+                    if suffix not in (".png", ".svg", ".jpg", ".jpeg", ".webp", ".xpm"):
+                        head = real_ic.read_bytes()[:16]
+                        suffix = ".svg" if (b"<svg" in head or b"<?xml" in head) else ".png"
+                    ic_dest = ICONS_DIR / f"atrium-appimage-{slug}{suffix}"
+                    shutil.copy2(real_ic, ic_dest)
+                    icon_name = str(ic_dest)
+                    break
+
+    comment_text = (
+        f"{orig_comment} · Installed by Atrium WAM"
+        if orig_comment and "Installed by Atrium WAM" not in orig_comment
+        else (orig_comment or "Installed by Atrium WAM")
+    )
+
+    desktop_file = APPS_DIR / f"anid-appimage-{slug}.desktop"
+    extra_lines = ""
+    if startup_wm_class:
+        extra_lines += f"StartupWMClass={startup_wm_class}\n"
+    if mime_type:
+        extra_lines += f"MimeType={mime_type}\n"
+    desktop_file.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={app_title}\n"
+        f"Exec=env APPIMAGE_EXTRACT_AND_RUN=1 \"{dest}\" %U\n"
+        f"Icon={icon_name}\n"
+        "Terminal=false\n"
+        f"Categories={categories}\n"
+        f"{extra_lines}"
+        f"Comment={comment_text}\n"
+        "X-Atrium-Installer=WAM\n",
+        encoding="utf-8",
+    )
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(APPS_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("qs"):
+        subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    emit("launch", 88, f"Launching {app_title}…")
+    subprocess.Popen([str(dest)], env=extract_env, start_new_session=True)
+    emit("done", 100, f"{app_title} installed (Installed by Atrium WAM) & running!", done=True,
+         extra={"desktop": str(desktop_file), "execPath": str(dest)})
+    return 0
+
+
+def install_linux_package(filepath: Path) -> int:
+    info = inspect_linux_file(filepath)
+    fmt = info["format"]
+
+    if fmt == "AppImage":
+        return integrate_and_run_appimage(filepath)
+
+    if fmt == "Flatpak":
+        emit("install", 45, f"Installing Flatpak {filepath.name}…")
+        if not shutil.which("flatpak"):
+            emit("error", 50, "Flatpak is not installed", done=True)
+            return 1
+        r = subprocess.run(["flatpak", "install", "--user", "-y", str(filepath)],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            emit("error", 80, f"Flatpak install failed: {(r.stderr or r.stdout).strip()[:160]}", done=True)
+            return 1
+        if shutil.which("qs"):
+            subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        emit("done", 100, f"{filepath.name} installed cleanly!", done=True)
+        return 0
+
+    if fmt in ("DEB", "RPM"):
+        emit("convert", 35, f"Converting {fmt} archive to native Arch package…")
+        try:
+            arch_pkg, meta = build_arch_pkg(filepath, PKG_OUT_DIR)
+        except Exception as e:
+            emit("error", 45, f"Conversion failed: {e}", done=True)
+            return 1
+
+        emit("install", 72, f"Installing {meta['name']} ({arch_pkg.name}) via pacman…")
+        cmd = ["pkexec", "pacman", "-U", "--noconfirm", str(arch_pkg)] if os.geteuid() != 0 else ["pacman", "-U", "--noconfirm", str(arch_pkg)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if r.returncode != 0:
+            emit("error", 85, f"pacman install failed: {(r.stderr or r.stdout).strip()[:180]}", done=True)
+            return 1
+        if shutil.which("qs"):
+            subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        emit("done", 100, f"{meta['name']} converted & installed natively onto system!", done=True,
+             extra={"archPackage": str(arch_pkg), "pkgName": meta["name"]})
+        return 0
+
+    emit("error", 0, f"Unsupported Linux package format: {filepath.suffix}", done=True)
+    return 1
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="anid-lam", description="AnidOS Linux App Manager")
+    parser.add_argument("file", nargs="?", help=".AppImage, .deb, .rpm, .flatpak, .flatpakref")
+    parser.add_argument("--inspect", action="store_true")
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--convert-only", metavar="OUT_DIR", help="Convert .deb/.rpm to Arch .pkg.tar.zst without installing")
+    args = parser.parse_args()
+
+    if not args.file:
+        parser.print_help()
+        sys.exit(1)
+
+    filepath = Path(args.file).expanduser().resolve()
+    if not filepath.is_file():
+        print(json.dumps({"ok": False, "error": f"File not found: {filepath}"}), file=sys.stderr)
+        sys.exit(1)
+
+    if args.inspect:
+        print(json.dumps(inspect_linux_file(filepath)))
+        return
+
+    if args.convert_only:
+        out_pkg, meta = build_arch_pkg(filepath, Path(args.convert_only).expanduser().resolve())
+        print(json.dumps({"ok": True, "package": str(out_pkg), "meta": meta}))
+        return
+
+    if args.install:
+        sys.exit(install_linux_package(filepath))
+
+    # Default: open compact LAM progress/action card in Quickshell
+    if shutil.which("qs"):
+        res = subprocess.run(["qs", "ipc", "call", "runner", "open", "lam", str(filepath)], capture_output=True, text=True)
+        if res.returncode == 0:
+            return
+    sys.exit(install_linux_package(filepath))
+
+
+if __name__ == "__main__":
+    main()

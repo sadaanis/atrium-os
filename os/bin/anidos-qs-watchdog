@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Atrium OS Quickshell Watchdog — keeps Dock & Dynamic Island alive with minimal RAM.
+set -u
+
+# Use Qt's native threaded hardware-vsynced render loop for silky 60fps+ animations.
+# Prevent glibc per-thread malloc arena bloat across Qt/Mesa worker threads.
+export MALLOC_ARENA_MAX=2
+export MESA_SHADER_CACHE_MAX_SIZE=128M
+export QML_IMPORT_PATH="${HOME}/.local/share/anidos-sdk/lib/qml:/usr/share/anidos-sdk/lib/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+export QML2_IMPORT_PATH="${HOME}/.local/share/anidos-sdk/lib/qml:/usr/share/anidos-sdk/lib/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+
+resolve_hypr_sig() {
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && hyprctl activeworkspace -j >/dev/null 2>&1; then
+        return 0
+    fi
+    local hypr_root="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr"
+    [ -d "$hypr_root" ] || return 1
+    local cand
+    while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        if HYPRLAND_INSTANCE_SIGNATURE="$cand" hyprctl activeworkspace -j >/dev/null 2>&1; then
+            export HYPRLAND_INSTANCE_SIGNATURE="$cand"
+            return 0
+        fi
+    done < <(ls -1t "$hypr_root" 2>/dev/null || true)
+    return 1
+}
+
+resolve_x11_display() {
+    local my_uid
+    my_uid="$(id -u)"
+    if [ -n "${DISPLAY:-}" ]; then
+        local dnum="${DISPLAY#:}"
+        dnum="${dnum%%.*}"
+        if [ -n "$dnum" ] && [[ "$dnum" =~ ^[0-9]+$ ]] && [ -S "/tmp/.X11-unix/X${dnum}" ]; then
+            return 0
+        fi
+    fi
+    local sock owner fallback=""
+    for sock in /tmp/.X11-unix/X*; do
+        [ -S "$sock" ] || continue
+        local num="${sock##*/X}"
+        [[ "$num" =~ ^[0-9]+$ ]] || continue
+        owner="$(stat -c %u "$sock" 2>/dev/null || echo -1)"
+        if [ "$owner" = "$my_uid" ]; then
+            export DISPLAY=":${num}"
+            return 0
+        fi
+        [ -z "$fallback" ] && fallback=":${num}"
+    done
+    if [ -n "$fallback" ]; then
+        export DISPLAY="$fallback"
+        return 0
+    fi
+    return 1
+}
+
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/anidos-qs-watchdog.lock"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    exit 0
+fi
+
+crash_count=0
+while true; do
+    if ! ps -eo stat=,comm= | awk '$1 !~ /^Z/ && ($2 == "qs" || $2 == "quickshell") { ok=1 } END { exit !ok }'; then
+        pkill -P 1 -u "$(id -u)" -f "plugins_watch.py|anid-sysd (privacy|desktop-files watch|stats watch|screentime record|camera-serve)" 2>/dev/null || true
+        resolve_hypr_sig || true
+        if resolve_x11_display && command -v xhost >/dev/null 2>&1; then
+            xhost +SI:localuser:root >/dev/null 2>&1 || true
+        fi
+        start_ts=$(date +%s)
+        if command -v qs >/dev/null 2>&1; then
+            (exec 9>&-; exec setsid -w qs >/dev/null 2>&1) || true
+        elif command -v quickshell >/dev/null 2>&1; then
+            (exec 9>&-; exec setsid -w quickshell >/dev/null 2>&1) || true
+        else
+            sleep 5
+            continue
+        fi
+        end_ts=$(date +%s)
+        elapsed=$((end_ts - start_ts))
+        if [ "$elapsed" -lt 3 ]; then
+            crash_count=$((crash_count + 1))
+            sleep 1
+            if [ "$crash_count" -ge 5 ]; then
+                sleep 4
+            fi
+        else
+            crash_count=0
+            sleep 0.3
+        fi
+    else
+        sleep 2
+    fi
+done

@@ -1,0 +1,12 @@
+[Unit]
+Description=Atrium OS Deferred Optional Apps Installer (runs once online)
+After=network-online.target NetworkManager-wait-online.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/anid/anidos-deferred-apps
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target

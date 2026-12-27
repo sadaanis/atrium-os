@@ -1,0 +1,6 @@
+# Atrium OS power management udev rules
+# Re-apply battery/AC tuning on charger plug/unplug (deduplicated via /run/atrium-power-state)
+ACTION=="change", SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", RUN+="/usr/lib/anid/anidos-power-tune --udev"
+
+# Enable USB autosuspend for non-HID/non-BT devices once interfaces bind
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", TEST=="../power/control", RUN+="/usr/lib/anid/anidos-power-tune --usb /sys%p/.."

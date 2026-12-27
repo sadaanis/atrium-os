@@ -1,0 +1,439 @@
+#!/usr/bin/env bash
+# Manage the local LLM server instance (PrismML llama-server or vllm.cpp vllm-server).
+set -euo pipefail
+
+HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+[ -f "$HERMES_HOME/local_llm.env" ] && . "$HERMES_HOME/local_llm.env"
+MODEL_DIR="$HERMES_HOME/.models/llm/Ternary-Bonsai-2-4B-PQ2_0"
+MODEL_PATH="${HERMES_BONSAI_MODEL:-$MODEL_DIR/Ternary-Bonsai-2-4B-PQ2_0.gguf}"
+if [ -z "${HERMES_BONSAI_MMPROJ:-}" ] && [ -n "$MODEL_PATH" ] && [ -f "$MODEL_PATH" ]; then
+    MMPROJ_PATH="$(find "$(dirname "$MODEL_PATH")" -maxdepth 1 -iname "*mmproj*.gguf" 2>/dev/null | head -n 1 || true)"
+else
+    MMPROJ_PATH="${HERMES_BONSAI_MMPROJ:-}"
+fi
+MTP_PATH=""
+if [ "${HERMES_LLM_USE_MTP:-0}" = "1" ] && [ -n "$MODEL_PATH" ] && [ -f "$MODEL_PATH" ]; then
+    MTP_PATH="$(find "$(dirname "$MODEL_PATH")" -maxdepth 1 \( -iname "*mtp*.gguf" -o -iname "*dflash*.gguf" \) 2>/dev/null | head -n 1 || true)"
+fi
+LORA_PATH="${HERMES_BONSAI_LORA:-}"
+LORA_SCALE="${HERMES_BONSAI_LORA_SCALE:-1.0}"
+
+find_backend_dir() {
+    local b="$1"
+    local d
+    for d in \
+        "$HERMES_HOME/.tools/prism-llama-$b" \
+        "$HERMES_HOME/tools/prism-llama-$b"
+    do
+        if [ -d "$d" ]; then
+            local hit
+            hit="$(find "$d" -maxdepth 2 -name "llama-server" -executable 2>/dev/null | head -n 1 || true)"
+            if [ -n "$hit" ]; then
+                dirname "$hit"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+find_vllm_bin() {
+    local b="$1"
+    local d
+    for d in \
+        "$HERMES_HOME/.tools/vllm-cpp-$b" \
+        "$HERMES_HOME/tools/vllm-cpp-$b" \
+        "$HERMES_HOME/.tools/vllm-cpp-vulkan" \
+        "$HERMES_HOME/.tools/vllm-cpp-cpu"
+    do
+        if [ -x "$d/vllm-server" ]; then
+            echo "$d/vllm-server"
+            return 0
+        fi
+        if [ -x "$d/bin/vllm-server" ]; then
+            echo "$d/bin/vllm-server"
+            return 0
+        fi
+    done
+    if command -v vllm-server >/dev/null 2>&1; then
+        command -v vllm-server
+        return 0
+    fi
+    return 1
+}
+
+SYCL_DIR="$(find_backend_dir sycl || true)"
+CUDA_DIR="$(find_backend_dir cuda || true)"
+ROCM_DIR="$(find_backend_dir rocm || true)"
+VULKAN_DIR="$(find_backend_dir vulkan || true)"
+CPU_DIR="$(find_backend_dir cpu || true)"
+
+ENGINE="${HERMES_LLM_ENGINE:-prism-llama}"
+HOST="${HERMES_LLM_HOST:-127.0.0.1}"
+PORT="${HERMES_LLM_PORT:-8089}"
+CTX_SIZE="${HERMES_LLM_CTX:-8192}"
+PID_FILE="$HERMES_HOME/state/llama-server.pid"
+META_FILE="$HERMES_HOME/state/llm-engine.json"
+LOG_FILE="$HERMES_HOME/logs/llama-server.log"
+
+mkdir -p "$HERMES_HOME/state" "$HERMES_HOME/logs"
+
+is_healthy() {
+    curl -fsS -o /dev/null --max-time 1 "http://$HOST:$PORT/health" 2>/dev/null
+}
+
+is_running() {
+    if [ -f "$PID_FILE" ]; then
+        local pid
+        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+wait_ready() {
+    local i
+    for i in $(seq 1 180); do
+        if is_healthy; then
+            return 0
+        fi
+        if ! is_running; then
+            return 1
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+write_meta() {
+    local eng="$1" dev="$2" pid="$3" vis="${HERMES_LLM_LOAD_VISION:-0}"
+    python3 -c '
+import json, sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({
+    "engine": sys.argv[2],
+    "device": sys.argv[3],
+    "pid": int(sys.argv[4]),
+    "port": int(sys.argv[5]),
+    "model_path": sys.argv[6],
+    "vision_loaded": sys.argv[7] == "1",
+    "lora_path": sys.argv[8],
+    "lora_scale": sys.argv[9],
+}), encoding="utf-8")
+' "$META_FILE" "$eng" "$dev" "$pid" "$PORT" "$MODEL_PATH" "$vis" "$LORA_PATH" "$LORA_SCALE" 2>/dev/null || true
+}
+
+launch_vllm_server() {
+    local req_backend="${1:-vulkan}"
+    [ -f "$MODEL_PATH" ] || { echo "Missing model: $MODEL_PATH" >&2; return 1; }
+    local low_name
+    low_name="$(basename "$MODEL_PATH" | tr '[:upper:]' '[:lower:]')"
+    case "$low_name" in
+        *pq2*|*ptq1*|*tq1*|*tq2*)
+            echo "Incompatible ternary GGUF for vllm.cpp: $(basename "$MODEL_PATH"). Select a non-ternary GGUF (e.g. Q2_K / IQ2_M / Q4_K_M)." >&2
+            return 1
+            ;;
+    esac
+
+    local dev_arg="auto"
+    local bin_pref="vulkan"
+    if [ "$req_backend" = "cpu" ]; then
+        dev_arg="cpu"
+        bin_pref="cpu"
+    fi
+    local server_bin
+    server_bin="$(find_vllm_bin "$bin_pref" || true)"
+    [ -x "$server_bin" ] || { echo "Missing vllm-server binary in $HERMES_HOME/.tools/vllm-cpp-*" >&2; return 1; }
+
+    local kv_cache="${HERMES_LLM_KV_CACHE:-auto}"
+    local vllm_kv="auto"
+    case "$kv_cache" in
+        fp8|fp8_e4m3|bfloat16) vllm_kv="$kv_cache" ;;
+        bf16|f16) vllm_kv="bfloat16" ;;
+        *) vllm_kv="auto" ;;
+    esac
+
+    local alias_name="${HERMES_LLM_ALIAS:-$(basename "$MODEL_PATH" .gguf)}"
+    local max_seqs="${HERMES_VLLM_MAX_SEQS:-4}"
+    local help_txt
+    help_txt="$("$server_bin" --help 2>&1 || true)"
+    local kv_mem_bytes
+    kv_mem_bytes="$(python3 -c '
+import sys
+ctx = max(1024, int(sys.argv[1]))
+avail_mb = 4096
+try:
+    for line in open("/proc/meminfo", encoding="utf-8"):
+        if line.startswith("MemAvailable:"):
+            avail_mb = int(line.split()[1]) // 1024
+            break
+except Exception:
+    pass
+# ~160 KB/token covers dense + MoE 9B KV comfortably across multiple concurrent seqs
+want_mb = max(768, min(3072, (ctx * 160) // 1024, max(512, avail_mb // 4)))
+print(want_mb * 1024 * 1024)
+' "$CTX_SIZE" 2>/dev/null || echo 1073741824)"
+
+    local args=(
+        --model "$MODEL_PATH"
+        --host "$HOST"
+        --port "$PORT"
+        --served-model-name "$alias_name"
+        --max-model-len "$CTX_SIZE"
+        --max-num-seqs "$max_seqs"
+        --kv-cache-memory "$kv_mem_bytes"
+        --device "$dev_arg"
+        --enable-prefix-caching
+        --tool-call-parser auto
+        --reasoning-parser auto
+    )
+    if printf '%s' "$help_txt" | grep -q -- '--kv-cache-dtype'; then
+        args+=(--kv-cache-dtype "$vllm_kv")
+    fi
+    if [ -n "$MMPROJ_PATH" ] && [ -f "$MMPROJ_PATH" ] && printf '%s' "$help_txt" | grep -q -- '--mmproj'; then
+        args+=(--mmproj "$MMPROJ_PATH")
+    fi
+
+    setsid "$server_bin" "${args[@]}" >"$LOG_FILE" 2>&1 < /dev/null &
+    local pid=$!
+    echo "$pid" > "$PID_FILE"
+    write_meta "vllm-cpp" "$req_backend" "$pid"
+    if ! wait_ready; then
+        tail -n 5 "$LOG_FILE" >&2 || true
+        return 1
+    fi
+}
+
+launch_with_dir() {
+    local bin_dir="$1"
+    local ngl="$2"
+    local server_bin="$bin_dir/llama-server"
+    [ -x "$server_bin" ] || return 1
+    [ -f "$MODEL_PATH" ] || { echo "Missing model: $MODEL_PATH" >&2; return 1; }
+
+    local kv_cache="${HERMES_LLM_KV_CACHE:-q4_0}"
+    local kv_k="$kv_cache"
+    local kv_v="$kv_cache"
+    if [ "$kv_cache" = "turboquant_k8v4" ] || [ "$kv_cache" = "k8v4" ]; then
+        kv_k="q8_0"
+        kv_v="q4_0"
+    fi
+    local args=(
+        -m "$MODEL_PATH"
+        --host "$HOST"
+        --port "$PORT"
+        --alias "${HERMES_LLM_ALIAS:-$(basename "$MODEL_PATH" .gguf)}"
+        -c "$CTX_SIZE"
+        -np 1
+        -b 1024
+        -ub 512
+        --cache-idle-slots
+        -ctk "$kv_k"
+        -ctv "$kv_v"
+        -ngl "$ngl"
+        -fa on
+        --jinja
+    )
+    if [ "${HERMES_LLM_REASONING:-off}" = "off" ]; then
+        args+=(--reasoning off --reasoning-budget 0)
+    else
+        args+=(
+            --reasoning "${HERMES_LLM_REASONING:-off}"
+            --reasoning-format "${HERMES_LLM_REASONING_FORMAT:-deepseek}"
+            --reasoning-budget "${HERMES_LLM_REASONING_BUDGET:-128}"
+            --no-reasoning-preserve
+        )
+    fi
+    local threads="${HERMES_LLM_THREADS:-6}"
+    args+=(
+        -t "$threads"
+        -tb "$threads"
+        --cache-reuse 256
+        --temp 0.7
+        --top-p 0.95
+        --top-k 20
+        --min-p 0.0
+    )
+    if [ "${HERMES_LLM_LOAD_VISION:-0}" = "1" ] && [ -f "$MMPROJ_PATH" ]; then
+        args+=(--mmproj "$MMPROJ_PATH" --image-min-tokens 256 --image-max-tokens 640)
+    fi
+    if [ -n "$MTP_PATH" ] && [ -f "$MTP_PATH" ]; then
+        local spec_type="draft-mtp"
+        case "$(basename "$MTP_PATH" | tr '[:upper:]' '[:lower:]')" in
+            *dflash*) spec_type="draft-dflash" ;;
+            *eagle*)  spec_type="draft-eagle3" ;;
+        esac
+        args+=(--model-draft "$MTP_PATH" --spec-type "$spec_type" -ngld "$ngl" -ctkd "$kv_k" -ctvd "$kv_v")
+    else
+        case "$(basename "$MODEL_PATH" | tr '[:upper:]' '[:lower:]')" in
+            *ternary-bonsai-2-*-mtp*)
+                # Built-in MTP head inside the single PQ2_0-MTP GGUF file
+                args+=(--spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-n-min 0 --spec-draft-p-min 0)
+                ;;
+            *nanbeige4.3*)
+                # Already using quantized KV cache + flash-attn above (avoid duplicate flags)
+                ;;
+        esac
+    fi
+    if [ -n "$LORA_PATH" ]; then
+        local lora_spec=""
+        local IFS_OLD="$IFS"
+        IFS=","
+        for _lp in $LORA_PATH; do
+            _lp="${_lp#"${_lp%%[![:space:]]*}"}"
+            _lp="${_lp%"${_lp##*[![:space:]]}"}"
+            if [ -n "$_lp" ] && [ -f "$_lp" ]; then
+                lora_spec="${lora_spec:+${lora_spec},}${_lp}:${LORA_SCALE:-1.0}"
+            fi
+        done
+        IFS="$IFS_OLD"
+        if [ -n "$lora_spec" ]; then
+            args+=(--lora-scaled "$lora_spec")
+        fi
+    fi
+
+    local extra_lib=""
+    if [ "${ONEAPI_ROOT:-}" = "" ] && [ -d "/opt/intel/oneapi/compiler/latest/lib" ]; then
+        extra_lib="/opt/intel/oneapi/compiler/latest/lib:/opt/intel/oneapi/mkl/latest/lib"
+    fi
+    LD_LIBRARY_PATH="$bin_dir${extra_lib:+:$extra_lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        setsid "$server_bin" "${args[@]}" >"$LOG_FILE" 2>&1 < /dev/null &
+    local pid=$!
+    echo "$pid" > "$PID_FILE"
+    write_meta "prism-llama" "${HERMES_LLM_BACKEND:-auto}" "$pid"
+    if wait_ready; then
+        if [ -n "$LORA_PATH" ]; then
+            printf '0.00.000.000 I anidos LoRA active: %s (scale=%s, reasoning=%s)\n' \
+                "$LORA_PATH" "${LORA_SCALE:-1.0}" "${HERMES_LLM_REASONING:-on}" >> "$LOG_FILE" 2>/dev/null || true
+        fi
+        return 0
+    fi
+    return 1
+}
+
+stop_server() {
+    if [ -f "$PID_FILE" ]; then
+        local pid
+        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            for _ in $(seq 1 20); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.2
+            done
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+        rm -f "$PID_FILE"
+    fi
+    rm -f "$META_FILE"
+}
+
+start_server() {
+    if is_healthy; then
+        return 0
+    fi
+    stop_server
+    local req_backend="${HERMES_LLM_BACKEND:-auto}"
+    local strict="${HERMES_BENCH_STRICT:-0}"
+
+    if [ "$ENGINE" = "vllm-cpp" ] || [ "$ENGINE" = "vllm.cpp" ]; then
+        local target_vllm="vulkan"
+        [ "$req_backend" = "cpu" ] && target_vllm="cpu"
+        if launch_vllm_server "$target_vllm"; then
+            return 0
+        fi
+        if [ "$strict" != "1" ] && [ "$target_vllm" != "cpu" ]; then
+            echo "vllm.cpp $target_vllm failed, trying cpu..." >&2
+            stop_server
+            if launch_vllm_server "cpu"; then
+                return 0
+            fi
+        fi
+        stop_server
+        return 1
+    fi
+
+    local candidates=()
+    case "$req_backend" in
+        sycl)
+            [ -n "$SYCL_DIR" ] && candidates+=("$SYCL_DIR:${HERMES_LLM_NGL:-99}")
+            [ "$strict" != "1" ] && [ -n "$VULKAN_DIR" ] && candidates+=("$VULKAN_DIR:${HERMES_LLM_NGL:-99}")
+            ;;
+        cuda)
+            [ -n "$CUDA_DIR" ] && candidates+=("$CUDA_DIR:${HERMES_LLM_NGL:-99}")
+            [ "$strict" != "1" ] && [ -n "$VULKAN_DIR" ] && candidates+=("$VULKAN_DIR:${HERMES_LLM_NGL:-99}")
+            ;;
+        rocm)
+            [ -n "$ROCM_DIR" ] && candidates+=("$ROCM_DIR:${HERMES_LLM_NGL:-99}")
+            [ "$strict" != "1" ] && [ -n "$VULKAN_DIR" ] && candidates+=("$VULKAN_DIR:${HERMES_LLM_NGL:-99}")
+            ;;
+        vulkan) [ -n "$VULKAN_DIR" ] && candidates+=("$VULKAN_DIR:${HERMES_LLM_NGL:-99}") ;;
+        cpu)    ;;
+        *)
+            [ -n "$SYCL_DIR" ] && candidates+=("$SYCL_DIR:${HERMES_LLM_NGL:-99}")
+            [ -n "$CUDA_DIR" ] && candidates+=("$CUDA_DIR:${HERMES_LLM_NGL:-99}")
+            [ -n "$ROCM_DIR" ] && candidates+=("$ROCM_DIR:${HERMES_LLM_NGL:-99}")
+            [ -n "$VULKAN_DIR" ] && candidates+=("$VULKAN_DIR:${HERMES_LLM_NGL:-99}")
+            ;;
+    esac
+    local item bdir bngl
+    for item in "${candidates[@]}"; do
+        bdir="${item%:*}"
+        bngl="${item##*:}"
+        if [ -x "$bdir/llama-server" ]; then
+            if [ "${bdir}" = "$SYCL_DIR" ]; then
+                export ONEAPI_DEVICE_SELECTOR="${ONEAPI_DEVICE_SELECTOR:-level_zero:gpu}"
+            fi
+            if launch_with_dir "$bdir" "$bngl"; then
+                return 0
+            fi
+            echo "Backend $bdir failed, trying next fallback..." >&2
+            stop_server
+        fi
+    done
+    if [ "$strict" = "1" ] && [ "$req_backend" != "cpu" ]; then
+        echo "Strict backend $req_backend failed to launch" >&2
+        return 1
+    fi
+    launch_with_dir "$CPU_DIR" "0"
+}
+
+case "${1:-ensure}" in
+    start|ensure)
+        start_server
+        ;;
+    ensure-vision)
+        if [ -z "$MMPROJ_PATH" ] || [ ! -f "$MMPROJ_PATH" ]; then
+            echo '{"ok":true,"vision":false,"reason":"text-only model"}'
+            exit 0
+        fi
+        export HERMES_LLM_LOAD_VISION=1
+        if is_healthy && [ -f "$META_FILE" ] && grep -q '"vision_loaded": true' "$META_FILE" 2>/dev/null; then
+            exit 0
+        fi
+        stop_server
+        start_server
+        ;;
+    stop)
+        stop_server
+        ;;
+    restart)
+        stop_server
+        start_server
+        ;;
+    status)
+        if is_healthy; then
+            echo "running engine=$ENGINE (http://$HOST:$PORT/v1)"
+            exit 0
+        else
+            echo "stopped"
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Usage: anidos-hermes-llm <start|stop|restart|status|ensure>" >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=App Manager
+GenericName=Universal App & Runner Manager
+Comment=Manage Windows (WAM), Android (MAM), macOS (DAM), Linux (LAM) apps and Wine/Proton versions
+Exec=anidos-app appmanager
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-appmanager.png
+Terminal=false
+Categories=System;Settings;Utility;
+Keywords=apps;wine;proton;protonplus;umu;waydroid;darling;appimage;msix;uninstall;

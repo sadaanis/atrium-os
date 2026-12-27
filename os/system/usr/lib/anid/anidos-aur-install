@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""AnidOS Clean AUR Installer (anidos-aur-install).
+
+Clones and builds AUR packages as the regular user (zero shelly q.pkgbuilddiff
+hangs), resolves split PackageBases, official repo deps, and transitive AUR
+dependencies recursively, and uses a valid makepkg --config drop-in with
+PACMAN_AUTH=(/usr/bin/pkexec) so the DE's Polkit Dynamic Island prompts once
+for authentication.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+AUR_RPC = "https://aur.archlinux.org/rpc/v5"
+AUR_GIT = "https://aur.archlinux.org"
+
+_active_procs: list[subprocess.Popen] = []
+_tmp_files: list[str] = []
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def cleanup_and_exit(signum: int, _frame: object) -> None:
+    for p in list(_active_procs):
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        except Exception:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+    for path in list(_tmp_files):
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, cleanup_and_exit)
+signal.signal(signal.SIGINT, cleanup_and_exit)
+
+
+def run_stream(
+    cmd: list[str],
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+) -> int:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    _active_procs.append(proc)
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        return proc.wait()
+    finally:
+        if proc in _active_procs:
+            _active_procs.remove(proc)
+
+
+def strip_ver(dep: str) -> str:
+    return re.split(r"[<>=:]", dep, maxsplit=1)[0].strip()
+
+
+def aur_rpc_info(pkgs: list[str]) -> dict[str, dict]:
+    if not pkgs:
+        return {}
+    params = "&".join(f"arg[]={urllib.parse.quote(p)}" for p in pkgs)
+    url = f"{AUR_RPC}/info?{params}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "AnidOS-Store/1.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return {item["Name"]: item for item in data.get("results", []) if "Name" in item}
+    except Exception:
+        return {}
+
+
+def aur_rpc_find_provider(dep_name: str) -> dict | None:
+    direct = aur_rpc_info([dep_name])
+    if dep_name in direct:
+        return direct[dep_name]
+    url = f"{AUR_RPC}/search/{urllib.parse.quote(dep_name)}?by=provides"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "AnidOS-Store/1.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        results = data.get("results", [])
+        if not results:
+            return None
+        # Prefer exact name or highest popularity
+        results.sort(key=lambda r: (r.get("Name") == dep_name, r.get("Popularity", 0)), reverse=True)
+        return results[0]
+    except Exception:
+        return None
+
+
+def is_in_official_repos(dep_spec: str) -> bool:
+    base = strip_ver(dep_spec)
+    if not base:
+        return False
+    # Check exact package name or provider in sync DBs
+    r = subprocess.run(
+        ["/usr/bin/pacman", "-Sp", "--print-format", "%n", base],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if r.returncode == 0:
+        return True
+    r2 = subprocess.run(
+        ["/usr/bin/pacman", "-Si", base],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return r2.returncode == 0
+
+
+def find_missing_deps(deps: list[str]) -> list[str]:
+    clean = [d.strip() for d in deps if d and d.strip()]
+    if not clean:
+        return []
+    r = subprocess.run(
+        ["/usr/bin/pacman", "-T", *clean],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if r.returncode == 0:
+        return []
+    return [line.strip() for line in r.stdout.splitlines() if line.strip()]
+
+
+def parse_srcinfo(pkg_dir: Path) -> tuple[list[str], list[str], list[str]]:
+    """Return (all_deps, validpgpkeys, pkgnames) from .SRCINFO or makepkg --printsrcinfo."""
+    srcinfo_path = pkg_dir / ".SRCINFO"
+    if srcinfo_path.is_file():
+        text = srcinfo_path.read_text(encoding="utf-8", errors="replace")
+    else:
+        r = subprocess.run(
+            ["/usr/bin/makepkg", "--printsrcinfo"],
+            cwd=str(pkg_dir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        text = r.stdout if r.returncode == 0 else ""
+
+    arch = platform.machine() or "x86_64"
+    dep_keys = {
+        "depends",
+        "makedepends",
+        "checkdepends",
+        f"depends_{arch}",
+        f"makedepends_{arch}",
+        f"checkdepends_{arch}",
+    }
+    deps: list[str] = []
+    pgp_keys: list[str] = []
+    pkgnames: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if "=" not in line:
+            continue
+        k, v = [x.strip() for x in line.split("=", 1)]
+        if k in dep_keys and v:
+            deps.append(v)
+        elif k == "validpgpkeys" and v:
+            pgp_keys.append(v)
+        elif k == "pkgname" and v:
+            pkgnames.append(v)
+    return deps, pgp_keys, pkgnames
+
+
+def make_pkexec_makepkg_conf() -> str:
+    """Create a temporary makepkg.conf preserving system/user settings + PACMAN_AUTH array."""
+    fd, path = tempfile.mkstemp(prefix="anidos-makepkg-", suffix=".conf")
+    _tmp_files.append(path)
+    content = (
+        "# Generated by anidos-aur-install\n"
+        "source /etc/makepkg.conf\n"
+        "if [[ -d /etc/makepkg.conf.d ]]; then\n"
+        "    for _c in /etc/makepkg.conf.d/*.conf; do\n"
+        "        [[ -r \"$_c\" ]] && source \"$_c\"\n"
+        "    done\n"
+        "fi\n"
+        "_xdg_pacman=\"${XDG_CONFIG_HOME:-$HOME/.config}/pacman\"\n"
+        "if [[ -r \"$_xdg_pacman/makepkg.conf\" ]]; then\n"
+        "    source \"$_xdg_pacman/makepkg.conf\"\n"
+        "elif [[ -r \"$HOME/.makepkg.conf\" ]]; then\n"
+        "    source \"$HOME/.makepkg.conf\"\n"
+        "fi\n"
+        "PACMAN_AUTH=(/usr/bin/pkexec)\n"
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(content)
+    return path
+
+
+def build_and_install(
+    pkg: str,
+    build_root: Path,
+    makepkg_conf: str,
+    visited: set[str],
+    as_dep: bool = False,
+) -> None:
+    if pkg in visited:
+        return
+    visited.add(pkg)
+
+    # Resolve PackageBase for split packages via AUR RPC v5
+    info = aur_rpc_info([pkg]).get(pkg)
+    pkg_base = (info.get("PackageBase") if info else None) or pkg
+    pkg_dir = build_root / pkg_base
+    if pkg_dir.exists():
+        shutil.rmtree(pkg_dir, ignore_errors=True)
+
+    pct_fetch = "15%" if as_dep else "10%"
+    log(f"[AUR] Fetching {pkg} ({pkg_base}) metadata & PKGBUILD ({pct_fetch})...")
+    rc = run_stream(["/usr/bin/git", "clone", "--depth", "1", f"{AUR_GIT}/{pkg_base}.git", str(pkg_dir)])
+    if rc != 0:
+        log(f"[AUR] Error: failed to clone {pkg_base} from AUR (exit {rc}).")
+        sys.exit(rc)
+
+    # Parse dependencies and resolve missing official + transitive AUR dependencies
+    all_deps, pgp_keys, _pkgnames = parse_srcinfo(pkg_dir)
+    missing = find_missing_deps(all_deps)
+    if missing:
+        official_missing: list[str] = []
+        aur_missing: list[str] = []
+        for dep in missing:
+            base = strip_ver(dep)
+            if not base or base == pkg:
+                continue
+            if is_in_official_repos(dep):
+                if base not in official_missing:
+                    official_missing.append(base)
+            else:
+                prov = aur_rpc_find_provider(base)
+                if prov and prov.get("Name"):
+                    pname = prov["Name"]
+                    if pname not in aur_missing and pname not in visited:
+                        aur_missing.append(pname)
+                elif base not in official_missing:
+                    # Fall back to letting pacman/makepkg report it cleanly
+                    official_missing.append(base)
+
+        # 1. Install missing official repo dependencies in one pkexec pacman call
+        if official_missing:
+            log(f"[AUR] Installing missing repository dependencies ({', '.join(official_missing)}) (25%)...")
+            rc = run_stream([
+                "/usr/bin/pkexec",
+                "/usr/bin/pacman",
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--asdeps",
+                *official_missing,
+            ])
+            if rc != 0:
+                log(f"[AUR] Error: failed to install repository dependencies (exit {rc}).")
+                sys.exit(rc)
+
+        # 2. Recursively build & install missing transitive AUR dependencies
+        for aur_dep in aur_missing:
+            log(f"[AUR] Resolving AUR dependency: {aur_dep} (30%)...")
+            build_and_install(aur_dep, build_root, makepkg_conf, visited, as_dep=True)
+
+    # Non-fatal PGP key fetch if PKGBUILD declares validpgpkeys
+    if pgp_keys and shutil.which("gpg"):
+        log(f"[AUR] Checking PGP keys ({len(pgp_keys)})...")
+        subprocess.run(
+            ["/usr/bin/gpg", "--batch", "--keyserver", "hkps://keyserver.ubuntu.com", "--recv-keys", *pgp_keys],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=25,
+        )
+
+    log(f"[AUR] Building {pkg} with makepkg (45%)...")
+    env = os.environ.copy()
+    env.pop("PACMAN_AUTH", None)
+    rc = run_stream(
+        [
+            "/usr/bin/makepkg",
+            "--config",
+            makepkg_conf,
+            "-s",
+            "-f",
+            "--noconfirm",
+            "--needed",
+            "--noprogressbar",
+        ],
+        cwd=str(pkg_dir),
+        env=env,
+    )
+    if rc != 0:
+        log(f"[AUR] Error: makepkg failed for {pkg} (exit {rc}).")
+        sys.exit(rc)
+
+    built_pkgs = sorted(glob.glob(str(pkg_dir / "*.pkg.tar.*")))
+    # Filter out detached .sig files if any
+    built_pkgs = [p for p in built_pkgs if not p.endswith(".sig")]
+    if not built_pkgs:
+        log(f"[AUR] Error: makepkg produced no package archive for {pkg}.")
+        sys.exit(1)
+
+    # If split package produced multiple archives, prefer the requested pkg archive when matching
+    if len(built_pkgs) > 1:
+        matched = [p for p in built_pkgs if os.path.basename(p).startswith(f"{pkg}-")]
+        if matched:
+            built_pkgs = matched
+
+    pct_inst = "80%" if as_dep else "85%"
+    log(f"[AUR] Installing {pkg} via Polkit authorization ({pct_inst})...")
+    install_cmd = ["/usr/bin/pkexec", "/usr/bin/pacman", "-U", "--noconfirm"]
+    if as_dep:
+        install_cmd.append("--asdeps")
+    install_cmd.extend(built_pkgs)
+    rc = run_stream(install_cmd)
+    if rc != 0:
+        log(f"[AUR] Error: pacman -U failed for {pkg} (exit {rc}).")
+        sys.exit(rc)
+
+    shutil.rmtree(pkg_dir, ignore_errors=True)
+
+
+def main() -> int:
+    if os.geteuid() == 0:
+        log("[AUR] Error: anidos-aur-install must run as a regular user, not root.")
+        return 1
+    if len(sys.argv) < 2 or not sys.argv[1].strip():
+        log("Usage: anidos-aur-install <aur-package>")
+        return 1
+
+    pkg = sys.argv[1].strip()
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    build_root = cache_home / "anidos-aur"
+    build_root.mkdir(parents=True, exist_ok=True)
+
+    makepkg_conf = make_pkexec_makepkg_conf()
+    try:
+        build_and_install(pkg, build_root, makepkg_conf, set(), as_dep=False)
+        log("[AUR] Transaction completed (100%)")
+        return 0
+    finally:
+        for path in list(_tmp_files):
+            try:
+                os.unlink(path)
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

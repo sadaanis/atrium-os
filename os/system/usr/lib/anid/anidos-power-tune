@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Atrium OS hardware power tuner (boot & AC/Battery udev transitions)
+# Safe for Intel Lunar Lake `xe` GPUs, Bluetooth PCIe, and SOF HDA audio.
+# Allows D3cold & Package C10 on NPU, PCIe/USB4 root ports, and DPTF.
+set -u
+
+has_battery=0
+on_ac=1
+
+for ps in /sys/class/power_supply/*; do
+    [ -r "$ps/type" ] || continue
+    ptype="$(cat "$ps/type" 2>/dev/null || true)"
+    case "$ptype" in
+        Battery)
+            has_battery=1
+            ;;
+        Mains)
+            if [ -r "$ps/online" ]; then
+                if [ "$(cat "$ps/online" 2>/dev/null || echo 1)" = "0" ]; then
+                    on_ac=0
+                fi
+            fi
+            ;;
+    esac
+done
+
+if [ "$has_battery" -eq 1 ]; then
+    for ps in /sys/class/power_supply/*; do
+        [ -r "$ps/type" ] || continue
+        if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+            if [ "$(cat "$ps/status" 2>/dev/null || true)" = "Discharging" ]; then
+                on_ac=0
+            fi
+        fi
+    done
+fi
+
+write_sys() {
+    local val="$1" path="$2"
+    [ -w "$path" ] && printf '%s' "$val" > "$path" 2>/dev/null || true
+}
+
+tune_usb_dev() {
+    local dev="$1"
+    [ -d "$dev" ] || return 0
+    [ -w "$dev/power/control" ] || return 0
+    # Never autosuspend HID keyboards/mice/tablets (03) or Bluetooth/wireless radios (e0)
+    for intf in "$dev"/*:*/bInterfaceClass; do
+        [ -r "$intf" ] || continue
+        cls="$(cat "$intf" 2>/dev/null || true)"
+        if [ "$cls" = "03" ] || [ "$cls" = "e0" ]; then
+            write_sys "on" "$dev/power/control"
+            return 0
+        fi
+    done
+    write_sys "auto" "$dev/power/control"
+}
+
+if [ "${1:-}" = "--usb" ] && [ -n "${2:-}" ]; then
+    tune_usb_dev "$2"
+    exit 0
+fi
+
+STATE_FILE="/run/atrium-power-state"
+NEW_STATE="ac"
+[ "$has_battery" -eq 1 ] && [ "$on_ac" -eq 0 ] && NEW_STATE="bat"
+if [ "${1:-}" = "--udev" ] && [ -r "$STATE_FILE" ]; then
+    PREV_STATE="$(cat "$STATE_FILE" 2>/dev/null || true)"
+    if [ "$PREV_STATE" = "$NEW_STATE" ]; then
+        exit 0
+    fi
+fi
+printf '%s\n' "$NEW_STATE" > "$STATE_FILE" 2>/dev/null || true
+
+write_sys "0" "/proc/sys/kernel/nmi_watchdog"
+
+for jto in /sys/class/drm/card*/device/tile*/gt*/engines/rcs*/job_timeout_ms; do
+    [ -w "$jto" ] && write_sys "10000" "$jto"
+done
+
+# PCI runtime PM — keep ONLY stability-critical controllers forced `on`:
+# - 0x03*: GPUs (prevents Intel Xe RCS resets)
+# - 0x0780*: Intel MEI/GSC proxy (bound to xe_gsc_proxy_component_ops)
+# - 0x0d*: Wireless/Bluetooth PCIe controllers
+# - 0x0403*: HD Audio / SOF DSP
+# Intel NPU (0x1200*), PCIe/USB4 Root Ports (0x0604*), and DPTF (0x1180*)
+# now use `auto` so Lunar Lake reaches D3cold and Package C10 cleanly.
+for dev in /sys/bus/pci/devices/*; do
+    [ -w "$dev/power/control" ] || continue
+    pclass="$(cat "$dev/class" 2>/dev/null || true)"
+    case "$pclass" in
+        0x03*|0x0780*|0x0d*|0x0403*)
+            write_sys "on" "$dev/power/control"
+            continue
+            ;;
+    esac
+    write_sys "auto" "$dev/power/control"
+done
+
+for usbdev in /sys/bus/usb/devices/*; do
+    tune_usb_dev "$usbdev"
+done
+
+if [ "$NEW_STATE" = "bat" ]; then
+    write_sys "1500" "/proc/sys/vm/dirty_writeback_centisecs"
+    write_sys "powersupersave" "/sys/module/pcie_aspm/parameters/policy"
+    for host in /sys/class/scsi_host/host*/link_power_management_policy; do
+        write_sys "med_power_with_dipm" "$host"
+    done
+    if command -v iw >/dev/null 2>&1; then
+        for iface in /sys/class/net/*/wireless; do
+            [ -e "$iface" ] || continue
+            iw dev "$(basename "$(dirname "$iface")")" set power_save on 2>/dev/null || true
+        done
+    fi
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        cur="$(powerprofilesctl get 2>/dev/null || true)"
+        [ "$cur" != "performance" ] && powerprofilesctl set power-saver 2>/dev/null || true
+    fi
+    for epp in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        [ -w "$epp" ] || continue
+        cur_epp="$(cat "$epp" 2>/dev/null || true)"
+        if [ "$cur_epp" = "balance_performance" ] || [ "$cur_epp" = "64" ] || [ "$cur_epp" = "default" ]; then
+            write_sys "balance_power" "$epp"
+        fi
+    done
+else
+    write_sys "500" "/proc/sys/vm/dirty_writeback_centisecs"
+    write_sys "default" "/sys/module/pcie_aspm/parameters/policy"
+    for host in /sys/class/scsi_host/host*/link_power_management_policy; do
+        write_sys "med_power_with_dipm" "$host"
+    done
+    if command -v iw >/dev/null 2>&1; then
+        for iface in /sys/class/net/*/wireless; do
+            [ -e "$iface" ] || continue
+            iw dev "$(basename "$(dirname "$iface")")" set power_save off 2>/dev/null || true
+        done
+    fi
+    if [ "$has_battery" -eq 1 ] && command -v powerprofilesctl >/dev/null 2>&1; then
+        cur="$(powerprofilesctl get 2>/dev/null || true)"
+        [ "$cur" = "power-saver" ] && powerprofilesctl set balanced 2>/dev/null || true
+    fi
+fi
+
+exit 0

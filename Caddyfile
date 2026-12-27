@@ -13,6 +13,22 @@
 		}
 	}
 
+	handle_path /downloads/* {
+		root * /downloads
+		file_server
+		header {
+			Accept-Ranges "bytes"
+			X-Content-Type-Options "nosniff"
+			Cache-Control "no-transform, public, max-age=3600"
+			-Server
+		}
+		@iso path *.iso
+		header @iso Content-Disposition "attachment"
+		header @iso Content-Type "application/octet-stream"
+		@sha path *.sha256
+		header @sha Content-Type "text/plain; charset=utf-8"
+	}
+
 	handle {
 		root * /srv
 		encode gzip zstd

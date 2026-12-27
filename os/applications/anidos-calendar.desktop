@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+GenericName=Calendar & Agenda
+Comment=Full Month, Week, Day, and Agenda Calendar synced with the Island
+Exec=anidos-app calendar
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-calendar.png
+Terminal=false
+Categories=Office;Calendar;
+StartupWMClass=org.quickshell
+Keywords=Calendar;Events;Schedule;Agenda;ICS;Tasks;Reminders;Atrium OS;

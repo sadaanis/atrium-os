@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""AnidOS update channel helper for https://anid.sadaani.com/update."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ANIDOS_UPDATE_URL = "https://anid.sadaani.com/update"
+REQUEST_TIMEOUT = 6
+
+
+def local_version() -> str:
+    for path in (Path("/etc/os-release"), Path("/usr/share/anid/branding/os-release")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for key in ("VERSION_ID", "BUILD_ID"):
+            m = re.search(rf'^{key}="?([^"\n]+)"?$', text, flags=re.M)
+            if m:
+                return m.group(1).strip()
+    return "1.0"
+
+
+def _vercmp(a: str, b: str) -> int:
+    try:
+        res = subprocess.run(["vercmp", a, b], capture_output=True, text=True, timeout=5)
+        if res.returncode == 0:
+            return int(res.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return (a > b) - (a < b)
+
+
+def fetch_manifest(url: str = ANIDOS_UPDATE_URL, timeout: int = REQUEST_TIMEOUT) -> dict:
+    current = local_version()
+    result = {
+        "url": url,
+        "reachable": False,
+        "available": False,
+        "local_version": current,
+        "remote_version": "",
+        "updates": [],
+        "packages": [],
+        "notes": "",
+        "error": "",
+    }
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"AnidOS/{current}",
+            "Accept": "application/json, text/plain;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            result["reachable"] = True
+            if not raw:
+                return result
+            data = json.loads(raw)
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        result["error"] = str(exc)
+        return result
+
+    if isinstance(data, dict):
+        remote_ver = str(data.get("version") or data.get("latest") or "").strip()
+        result["remote_version"] = remote_ver
+        result["notes"] = str(data.get("notes") or data.get("message") or "").strip()
+        raw_updates = data.get("updates")
+        updates = []
+        if isinstance(raw_updates, list):
+            for item in raw_updates:
+                if isinstance(item, dict) and item.get("name"):
+                    updates.append({
+                        "name": str(item["name"]),
+                        "from": str(item.get("from", current)),
+                        "to": str(item.get("to", remote_ver or "latest")),
+                        "source": "anidos",
+                    })
+                elif isinstance(item, str) and item.strip():
+                    updates.append({
+                        "name": item.strip(),
+                        "from": current,
+                        "to": remote_ver or "latest",
+                        "source": "anidos",
+                    })
+        raw_pkgs = data.get("packages")
+        pkgs = [str(p).strip() for p in raw_pkgs if str(p).strip()] if isinstance(raw_pkgs, list) else []
+        for p in pkgs:
+            if not any(u["name"] == p for u in updates):
+                updates.append({"name": p, "from": "installed", "to": remote_ver or "latest", "source": "anidos"})
+        result["updates"] = updates
+        result["packages"] = pkgs
+        newer_ver = bool(remote_ver) and _vercmp(remote_ver, current) > 0
+        explicit = bool(data.get("available")) if "available" in data else False
+        result["available"] = explicit or newer_ver or len(updates) > 0
+    return result
+
+
+def apply_manifest(manifest: dict) -> int:
+    if not manifest.get("reachable"):
+        print(f"[anidos-update] Source {manifest['url']} unreachable ({manifest.get('error', 'offline')}); skipping channel.")
+        return 0
+    if not manifest.get("available"):
+        print(f"[anidos-update] Channel {manifest['url']} is up to date ({manifest.get('local_version')}).")
+        return 0
+    pkgs = manifest.get("packages") or []
+    valid_pkgs = [p for p in pkgs if re.fullmatch(r"[a-zA-Z0-9@._+-]+", p)]
+    if valid_pkgs and os.geteuid() == 0:
+        print(f"[anidos-update] Installing/updating packages from {manifest['url']}: {', '.join(valid_pkgs)}")
+        rc = subprocess.call(["pacman", "-S", "--needed", "--noconfirm", *valid_pkgs])
+        if rc != 0:
+            return rc
+    if manifest.get("notes"):
+        print(f"[anidos-update] Release notes: {manifest['notes']}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="AnidOS update source helper")
+    parser.add_argument("--url", default=ANIDOS_UPDATE_URL)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    manifest = fetch_manifest(args.url)
+    if args.json:
+        print(json.dumps(manifest))
+        return 0
+    if args.apply:
+        return apply_manifest(manifest)
+    status = "available" if manifest["available"] else ("online" if manifest["reachable"] else "standby")
+    print(f"{manifest['url']}: {status} (local={manifest['local_version']} remote={manifest['remote_version'] or '-'})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

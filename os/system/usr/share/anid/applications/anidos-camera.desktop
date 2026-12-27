@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+GenericName=Camera & Photo Studio
+Comment=Take photos and videos with live Studio Effects synced with Photos and Dynamic Island
+Exec=anidos-app camera
+Icon=camera-app
+Terminal=false
+Categories=AudioVideo;Video;Photography;
+StartupWMClass=org.quickshell
+Keywords=Camera;Webcam;Photo;Video;Selfie;Effects;Studio;Atrium OS;

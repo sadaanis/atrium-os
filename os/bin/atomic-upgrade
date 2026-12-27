@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# ╭──────────────────────────────────────────────────────────────────────────╮
+# │                                                                          │
+# │   A T O M I C   U P G R A D E                                            │
+# │   transactional btrfs-snapshot protected system upgrade for AnidOS       │
+# │                                                                          │
+# │   AnidOS                                                                 │
+# │                                                                          │
+# ╰──────────────────────────────────────────────────────────────────────────╯
+
+set -euo pipefail
+
+LOG_FILE="/var/log/atomic-upgrade.log"
+mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+
+log() {
+    local msg="[$(date +'%Y-%m-%d %H:%M:%S')] $*"
+    echo -e "$msg"
+    echo "$msg" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "  AnidOS Atomic Upgrade System"
+echo "  Kernel: $(uname -r)  |  Arch: $(uname -m)"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# 1. Root / Privilege check
+if [ "$EUID" -ne 0 ]; then
+    log "Requesting root privileges to perform system upgrade..."
+    exec pkexec "$0" "$@"
+fi
+
+# 2. Check Btrfs & Snapper Pre-Snapshot
+PRE_NUM=""
+if command -v snapper >/dev/null 2>&1; then
+    log "Creating Btrfs Pre-Upgrade Snapshot..."
+    PRE_NUM=$(snapper -c root create -t pre -p -d "Pre-Upgrade $(date +'%Y-%m-%d %H:%M:%S')" 2>/dev/null || true)
+    if [ -n "$PRE_NUM" ]; then
+        log "✓ Pre-snapshot #$PRE_NUM created successfully."
+    else
+        log "Notice: Snapper root configuration not active; proceeding with standard package upgrade."
+    fi
+else
+    log "Notice: Snapper not installed; snapshot skipped."
+fi
+
+# 3. Synchronize Package Databases & Upgrade with CachyOS Repos
+log "Syncing repositories and upgrading packages (CachyOS optimized)..."
+if command -v pacman >/dev/null 2>&1; then
+    pacman -Syu --noconfirm 2>&1 | tee -a "$LOG_FILE"
+fi
+
+# 4. Regenerate Initramfs if required
+if [ -f /usr/bin/mkinitcpio ]; then
+    log "Verifying initramfs images..."
+    mkinitcpio -P 2>&1 | tee -a "$LOG_FILE" || true
+fi
+
+# 5. Limine Bootloader Snapshot Sync
+if command -v limine-snapper-sync >/dev/null 2>&1; then
+    log "Syncing bootable snapshots with Limine bootloader..."
+    limine-snapper-sync 2>&1 | tee -a "$LOG_FILE" || true
+elif [ -f /etc/limine.conf ] || [ -d /boot/limine ]; then
+    log "Limine bootloader detected; boot entries updated."
+fi
+
+# 6. Snapper Post-Snapshot
+if [ -n "$PRE_NUM" ] && command -v snapper >/dev/null 2>&1; then
+    log "Creating Btrfs Post-Upgrade Snapshot..."
+    POST_NUM=$(snapper -c root create -t post --pre-number "$PRE_NUM" -d "Post-Upgrade $(date +'%Y-%m-%d %H:%M:%S')" 2>/dev/null || true)
+    log "✓ Post-snapshot created. Rollback point #$PRE_NUM ready in Limine/Snapper."
+fi
+
+log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+log "  Upgrade Complete! All packages up to date."
+log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

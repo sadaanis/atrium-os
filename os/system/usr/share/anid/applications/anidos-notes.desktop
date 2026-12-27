@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Notes & To-Do
+GenericName=Notes and Task Board
+Comment=Combined Sticky Notes and To-Do Board synced with the Island
+Exec=anidos-app notes
+Icon=accessories-notes
+Terminal=false
+Categories=Office;Utility;
+StartupWMClass=org.quickshell
+Keywords=Notes;Todo;Tasks;Kanban;Board;Sticky;Reminders;AnidOS;

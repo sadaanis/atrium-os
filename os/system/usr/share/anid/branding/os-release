@@ -1,0 +1,10 @@
+NAME="Atrium OS"
+PRETTY_NAME="Atrium OS v0.1 (x86_64)"
+ID=anidos
+ID_LIKE="cachyos arch"
+BUILD_ID="1.0"
+VERSION_ID="1.0"
+ANSI_COLOR="38;2;137;180;250"
+HOME_URL="https://anid.sadaani.com/"
+SUPPORT_URL="https://anid.sadaani.com/update"
+LOGO=anidos

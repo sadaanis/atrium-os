@@ -1,0 +1,1622 @@
+#!/usr/bin/env python3
+"""AnidOS Unified App Manager backend (anid-apps).
+
+Discovers, inspects, edits, launches, and uninstalls applications managed across
+Anid WAM (Windows), Anid MAM (Android/Waydroid), Anid DAM (macOS/VibeDarling),
+and Anid LAM (Linux AppImage / converted DEB/RPM / Flatpak), returning clean
+JSON for AppManagerWindow.
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+APPS_DIR = HOME / ".local/share/applications"
+ICONS_DIR = HOME / ".local/share/icons/hicolor/128x128/apps"
+BIN_DIR = HOME / ".local/bin"
+
+WAM_DIR = HOME / ".local/share/anid/wam"
+WAM_RULES_DB = WAM_DIR / "rules.db"
+WAM_PREFIXES = WAM_DIR / "prefixes"
+WAM_RUNNERS = WAM_DIR / "runners"
+WAM_CONFIG = WAM_DIR / "config.json"
+WAM_SHADERS = HOME / ".cache/anid/wam/shaders"
+RUNNERS_CACHE = HOME / ".cache/anid/wam/runners-catalog.json"
+STEAM_COMPAT_USER = HOME / ".local/share/Steam/compatibilitytools.d"
+
+MAM_DIR = HOME / ".local/share/anid/mam"
+WAYDROID_DATA = HOME / ".local/share/waydroid"
+
+DAM_DIR = HOME / ".local/share/anid/dam"
+DAM_PREFIX = DAM_DIR / "darling-root"
+
+LAM_DIR = HOME / ".local/share/anid/lam"
+LAM_APPIMAGES = LAM_DIR / "appimages"
+
+PROTECTED_DIRS = {
+    Path("/"),
+    HOME.resolve(),
+    APPS_DIR.resolve(),
+    ICONS_DIR.resolve(),
+    WAM_DIR.resolve(),
+    WAM_PREFIXES.resolve(),
+    (WAM_PREFIXES / "shared-app").resolve(),
+    (WAM_PREFIXES / "shared-game").resolve(),
+    (WAM_PREFIXES / "shared-app" / "drive_c").resolve(),
+    (WAM_PREFIXES / "shared-game" / "drive_c").resolve(),
+    MAM_DIR.resolve(),
+    WAYDROID_DATA.resolve(),
+    DAM_DIR.resolve(),
+    DAM_PREFIX.resolve(),
+    (DAM_PREFIX / "Applications").resolve(),
+    LAM_DIR.resolve(),
+    LAM_APPIMAGES.resolve(),
+}
+
+
+def refresh_launcher() -> None:
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(APPS_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("qs"):
+        subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def dir_size_bytes(path: Path, max_entries: int = 8000) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    stack = [path]
+    seen = 0
+    while stack and seen < max_entries:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total
+
+
+def read_desktop_entry(path: Path) -> dict[str, str]:
+    data: dict[str, str] = {}
+    in_main = False
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("["):
+                in_main = (s == "[Desktop Entry]")
+                continue
+            if in_main and "=" in line:
+                k, v = line.split("=", 1)
+                data[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return data
+
+
+def update_desktop_entry(path: Path, updates: dict[str, str | None]) -> None:
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines() if path.is_file() else ["[Desktop Entry]", "Type=Application"]
+    out: list[str] = []
+    in_main = False
+    found_main = False
+    applied: set[str] = set()
+
+    for line in lines:
+        s = line.strip()
+        if s.startswith("["):
+            if in_main:
+                for k, v in updates.items():
+                    if k not in applied and v is not None:
+                        out.append(f"{k}={v}")
+                        applied.add(k)
+            in_main = (s == "[Desktop Entry]")
+            if in_main:
+                found_main = True
+            out.append(line)
+            continue
+
+        if in_main and not s.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in updates:
+                applied.add(key)
+                val = updates[key]
+                if val is not None:
+                    out.append(f"{key}={val}")
+                continue
+        out.append(line)
+
+    if not found_main:
+        out = ["[Desktop Entry]", "Type=Application"] + out
+        in_main = True
+
+    if in_main:
+        for k, v in updates.items():
+            if k not in applied and v is not None:
+                out.append(f"{k}={v}")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def resolve_icon_uri(icon_val: str) -> str:
+    if not icon_val:
+        return ""
+    if icon_val.startswith("/"):
+        p = Path(icon_val)
+        return f"file://{p}" if p.is_file() else ""
+    candidates = [
+        ICONS_DIR / f"{icon_val}.png",
+        ICONS_DIR / f"{icon_val}.svg",
+        HOME / f".local/share/icons/hicolor/scalable/apps/{icon_val}.svg",
+        HOME / f".local/share/icons/hicolor/256x256/apps/{icon_val}.png",
+        Path(f"/usr/share/icons/hicolor/256x256/apps/{icon_val}.png"),
+        Path(f"/usr/share/icons/hicolor/128x128/apps/{icon_val}.png"),
+        Path(f"/usr/share/icons/hicolor/scalable/apps/{icon_val}.svg"),
+        Path(f"/usr/share/pixmaps/{icon_val}.png"),
+        Path(f"/usr/share/pixmaps/{icon_val}.svg"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            return f"file://{c}"
+    return ""
+
+
+def is_safe_uninstall_dir(candidate: Path) -> bool:
+    try:
+        res = candidate.resolve()
+    except OSError:
+        return False
+    if res in PROTECTED_DIRS or not res.is_dir():
+        return False
+
+    low_parts = [p.lower() for p in res.parts]
+    for root in (WAM_PREFIXES.resolve(), DAM_PREFIX.resolve(), LAM_APPIMAGES.resolve()):
+        if str(res).startswith(str(root) + "/"):
+            # Must not be a generic Windows root/parent folder
+            tail = res.relative_to(root).parts
+            tail_low = [t.lower() for t in tail]
+            if len(tail_low) == 0:
+                return False
+            if root == WAM_PREFIXES.resolve():
+                # Prefix root / drive_c / Program Files / Windows / users / user / AppData / Local must never be removed
+                if len(tail_low) < 4:
+                    return False
+                if tail_low[-1] in {
+                    "drive_c", "program files", "program files (x86)", "windows",
+                    "users", "appdata", "local", "roaming", "programdata", "windowsapps",
+                    "apps", "start menu", "programs", "desktop",
+                }:
+                    return False
+            return True
+    return False
+
+
+def infer_wam_install_dir(entry: dict[str, str], target_path: str) -> str:
+    explicit = entry.get("X-Anid-InstallDir", "").strip()
+    if explicit:
+        p = Path(explicit)
+        if p.is_dir() and is_safe_uninstall_dir(p):
+            return str(p)
+
+    if not target_path:
+        return ""
+    tp = Path(target_path)
+    try:
+        res = tp.resolve()
+    except OSError:
+        res = tp
+    s = str(res)
+    pref_str = str(WAM_PREFIXES.resolve())
+    if not s.startswith(pref_str + "/"):
+        return ""
+
+    # Walk upwards to find the direct child folder under Program Files / WindowsApps / AppData/Local / drive_c
+    parts = res.parts
+    for i, part in enumerate(parts):
+        pl = part.lower()
+        if pl in ("program files", "program files (x86)", "windowsapps") and i + 1 < len(parts) - 1:
+            cand = Path(*parts[: i + 2])
+            if cand.name.lower() not in ("windowsapps", "common files", "internet explorer", "windows nt", "windows media player"):
+                if is_safe_uninstall_dir(cand):
+                    return str(cand)
+        if pl in ("local", "roaming") and i >= 2 and parts[i - 1].lower() == "appdata" and i + 1 < len(parts) - 1:
+            cand = Path(*parts[: i + 2])
+            if is_safe_uninstall_dir(cand):
+                return str(cand)
+    return ""
+
+
+def parse_wam_exec(exec_line: str) -> dict:
+    res = {
+        "wamMode": "app",
+        "wamRunner": "",
+        "wamSpace": "shared-app",
+        "wamGamescope": False,
+        "wamTricks": [],
+        "targetPath": "",
+    }
+    if not exec_line:
+        return res
+    try:
+        tokens = shlex.split(exec_line)
+    except ValueError:
+        tokens = exec_line.split()
+
+    i = 0
+    positional: list[str] = []
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--mode" and i + 1 < len(tokens):
+            res["wamMode"] = tokens[i + 1]
+            i += 2
+        elif tok == "--space" and i + 1 < len(tokens):
+            res["wamSpace"] = tokens[i + 1]
+            i += 2
+        elif tok == "--runner" and i + 1 < len(tokens):
+            res["wamRunner"] = tokens[i + 1]
+            i += 2
+        elif tok == "--tricks" and i + 1 < len(tokens):
+            res["wamTricks"] = [t.strip() for t in tokens[i + 1].split(",") if t.strip()]
+            i += 2
+        elif tok == "--gamescope":
+            res["wamGamescope"] = True
+            i += 1
+        elif tok in ("anid-wam", str(BIN_DIR / "anid-wam"), "--launch", "--gui"):
+            i += 1
+        elif not tok.startswith("-"):
+            positional.append(tok)
+            i += 1
+        else:
+            i += 1
+
+    if positional:
+        res["targetPath"] = positional[-1]
+    return res
+
+
+def load_wam_rules() -> dict[str, dict]:
+    by_path: dict[str, dict] = {}
+    if not WAM_RULES_DB.is_file():
+        return by_path
+    try:
+        with sqlite3.connect(WAM_RULES_DB) as conn:
+            for row in conn.execute("SELECT sha256, path, mode, runner, tricks, space, gamescope FROM rules"):
+                p = row[1] or ""
+                if p:
+                    by_path[p] = {
+                        "sha256": row[0],
+                        "path": p,
+                        "mode": row[2] or "app",
+                        "runner": row[3] or "",
+                        "tricks": [t for t in (row[4] or "").split(",") if t],
+                        "space": row[5] or "shared-app",
+                        "gamescope": bool(row[6]),
+                    }
+    except sqlite3.Error:
+        pass
+    return by_path
+
+
+def collect_wam_apps() -> list[dict]:
+    apps: list[dict] = []
+    rules = load_wam_rules()
+    seen_targets: set[str] = set()
+
+    if APPS_DIR.is_dir():
+        for df in sorted(APPS_DIR.glob("anid-wam-*.desktop")):
+            if df.name == "anid-wam.desktop":
+                continue
+            ent = read_desktop_entry(df)
+            if not ent:
+                continue
+            parsed = parse_wam_exec(ent.get("Exec", ""))
+            target = parsed["targetPath"]
+            if target:
+                seen_targets.add(target)
+            rule = rules.get(target, {})
+            install_dir = infer_wam_install_dir(ent, target)
+            size_bytes = dir_size_bytes(Path(install_dir)) if install_dir else (
+                Path(target).stat().st_size if target and Path(target).is_file() else 0
+            )
+            fmt = ent.get("X-Anid-Format", "").upper() or (
+                "MSIX" if df.name.startswith("anid-wam-msix-") else parsed["wamMode"].upper()
+            )
+            apps.append({
+                "id": df.stem,
+                "manager": "wam",
+                "subKind": "msix" if fmt == "MSIX" else "shortcut",
+                "name": ent.get("Name") or df.stem,
+                "comment": ent.get("Comment") or "Windows App via Anid WAM",
+                "categories": ent.get("Categories") or "Utility;Application;",
+                "icon": ent.get("Icon") or "",
+                "iconUri": resolve_icon_uri(ent.get("Icon", "")),
+                "exec": ent.get("Exec") or "",
+                "desktopPath": str(df),
+                "targetPath": target,
+                "installDir": install_dir,
+                "sourcePath": ent.get("X-Anid-Source", ""),
+                "format": fmt,
+                "space": ent.get("X-Anid-Space") or rule.get("space") or parsed["wamSpace"],
+                "wamMode": rule.get("mode") or parsed["wamMode"],
+                "wamRunner": rule.get("runner") if "runner" in rule else parsed["wamRunner"],
+                "wamTricks": rule.get("tricks") or parsed["wamTricks"],
+                "wamGamescope": rule.get("gamescope") if "gamescope" in rule else parsed["wamGamescope"],
+                "sha256": rule.get("sha256", ""),
+                "sizeBytes": size_bytes,
+            })
+
+    # Also surface remembered standalone EXEs from rules.db that don't have a .desktop file
+    for p, rule in rules.items():
+        if p in seen_targets or not Path(p).exists():
+            continue
+        stem = Path(p).stem
+        apps.append({
+            "id": f"rule:{rule['sha256'][:12]}",
+            "manager": "wam",
+            "subKind": "rule",
+            "name": stem,
+            "comment": f"Remembered {rule['mode']} profile ({Path(p).name})",
+            "categories": "Game;" if rule["mode"] == "game" else "Utility;Application;",
+            "icon": "applications-system",
+            "iconUri": "",
+            "exec": f'anid-wam --launch --mode {rule["mode"]} --space {rule["space"]} "{p}"',
+            "desktopPath": "",
+            "targetPath": p,
+            "installDir": "",
+            "sourcePath": p,
+            "format": Path(p).suffix.lstrip(".").upper() or "EXE",
+            "space": rule["space"],
+            "wamMode": rule["mode"],
+            "wamRunner": rule["runner"],
+            "wamTricks": rule["tricks"],
+            "wamGamescope": rule["gamescope"],
+            "sha256": rule["sha256"],
+            "sizeBytes": Path(p).stat().st_size if Path(p).is_file() else 0,
+        })
+
+    return apps
+
+
+MAM_SYSTEM_BLOAT_PKGS = {
+    "org.lineageos.aperture",
+    "org.lineageos.jelly",
+    "org.lineageos.eleven",
+    "org.lineageos.etar",
+    "org.lineageos.recorder",
+    "org.lineageos.audiofx",
+    "com.android.contacts",
+    "com.android.gallery3d",
+    "com.android.calculator2",
+    "com.android.deskclock",
+    "com.android.documentsui",
+    "com.android.settings",
+    "com.android.dialer",
+    "com.android.messaging",
+    "com.android.camera2",
+    "com.android.browser",
+}
+
+
+def collect_mam_apps(include_system: bool = False) -> list[dict]:
+    apps: list[dict] = []
+    seen_pkgs: set[str] = set()
+
+    if APPS_DIR.is_dir():
+        for df in sorted(list(APPS_DIR.glob("waydroid.*.desktop")) + list(APPS_DIR.glob("anid-mam-*.desktop"))):
+            if df.name == "anid-mam.desktop":
+                continue
+            ent = read_desktop_entry(df)
+            if not ent:
+                continue
+            if not include_system and str(ent.get("NoDisplay", "")).lower() == "true":
+                continue
+            pkg = ""
+            if df.name.startswith("waydroid."):
+                pkg = df.stem[len("waydroid."):]
+            if not pkg:
+                m = re.search(r"(?:launch|--launch)\s+([A-Za-z0-9_.]+)", ent.get("Exec", ""))
+                if m:
+                    pkg = m.group(1)
+            if not include_system and pkg in MAM_SYSTEM_BLOAT_PKGS and pkg != "com.android.vending":
+                continue
+            if pkg:
+                seen_pkgs.add(pkg)
+            obb_dir = WAYDROID_DATA / "data/media/0/Android/obb" / pkg if pkg else None
+            apps.append({
+                "id": pkg or df.stem,
+                "manager": "mam",
+                "subKind": "waydroid",
+                "name": ent.get("Name") or pkg or df.stem,
+                "comment": ent.get("Comment") or (f"Android package {pkg}" if pkg else "Android App via Anid MAM"),
+                "categories": ent.get("Categories") or "Utility;Application;",
+                "icon": ent.get("Icon") or "",
+                "iconUri": resolve_icon_uri(ent.get("Icon", "")),
+                "exec": ent.get("Exec") or (f"waydroid app launch {pkg}" if pkg else ""),
+                "desktopPath": str(df),
+                "packageId": pkg,
+                "installDir": str(obb_dir) if obb_dir and obb_dir.is_dir() else "",
+                "format": "APK/OBB",
+                "space": "waydroid",
+                "sizeBytes": dir_size_bytes(obb_dir) if obb_dir and obb_dir.is_dir() else 0,
+            })
+
+    if shutil.which("waydroid"):
+        try:
+            r = subprocess.run(["waydroid", "app", "list"], capture_output=True, text=True, timeout=4)
+            if r.returncode == 0:
+                cur_name, cur_pkg = "", ""
+                for line in r.stdout.splitlines():
+                    s = line.strip()
+                    if s.lower().startswith("name:"):
+                        cur_name = s.split(":", 1)[1].strip()
+                    elif s.lower().startswith("package name:"):
+                        cur_pkg = s.split(":", 1)[1].strip()
+                        if cur_pkg and cur_pkg not in seen_pkgs:
+                            seen_pkgs.add(cur_pkg)
+                            if not include_system and cur_pkg in MAM_SYSTEM_BLOAT_PKGS and cur_pkg != "com.android.vending":
+                                cur_name, cur_pkg = "", ""
+                                continue
+                            obb_dir = WAYDROID_DATA / "data/media/0/Android/obb" / cur_pkg
+                            apps.append({
+                                "id": cur_pkg,
+                                "manager": "mam",
+                                "subKind": "waydroid",
+                                "name": cur_name or cur_pkg,
+                                "comment": f"Android package {cur_pkg}",
+                                "categories": "Utility;Application;",
+                                "icon": "android",
+                                "iconUri": "",
+                                "exec": f"anid-mam --launch {cur_pkg}",
+                                "desktopPath": "",
+                                "packageId": cur_pkg,
+                                "installDir": str(obb_dir) if obb_dir.is_dir() else "",
+                                "format": "ANDROID",
+                                "space": "waydroid",
+                                "sizeBytes": dir_size_bytes(obb_dir) if obb_dir.is_dir() else 0,
+                            })
+                        cur_name, cur_pkg = "", ""
+        except Exception:
+            pass
+
+    return apps
+
+
+def collect_dam_apps() -> list[dict]:
+    apps: list[dict] = []
+    seen_bundles: set[str] = set()
+
+    if APPS_DIR.is_dir():
+        for df in sorted(APPS_DIR.glob("anid-dam-*.desktop")):
+            if df.name == "anid-dam.desktop":
+                continue
+            ent = read_desktop_entry(df)
+            if not ent:
+                continue
+            target = ent.get("X-Anid-BundlePath", "")
+            if not target:
+                try:
+                    toks = shlex.split(ent.get("Exec", ""))
+                    for t in toks:
+                        if t.endswith(".app") or t.endswith(".dmg") or t.endswith(".pkg"):
+                            target = t
+                            break
+                except ValueError:
+                    pass
+            if target:
+                seen_bundles.add(str(Path(target).resolve()) if Path(target).exists() else target)
+            size_bytes = dir_size_bytes(Path(target)) if target and Path(target).exists() else 0
+            apps.append({
+                "id": df.stem,
+                "manager": "dam",
+                "subKind": "darling",
+                "name": ent.get("Name") or df.stem,
+                "comment": ent.get("Comment") or "macOS App via VibeDarling",
+                "categories": ent.get("Categories") or "Utility;Application;",
+                "icon": ent.get("Icon") or "",
+                "iconUri": resolve_icon_uri(ent.get("Icon", "")),
+                "exec": ent.get("Exec") or "",
+                "desktopPath": str(df),
+                "targetPath": target,
+                "installDir": target if target.endswith(".app") and Path(target).is_dir() else "",
+                "format": "MACOS",
+                "space": "darling-root",
+                "sizeBytes": size_bytes,
+            })
+
+    app_dir = DAM_PREFIX / "Applications"
+    if app_dir.is_dir():
+        for bundle in sorted(app_dir.glob("*.app")):
+            res = str(bundle.resolve())
+            if res in seen_bundles:
+                continue
+            seen_bundles.add(res)
+            apps.append({
+                "id": f"dam:{bundle.stem}",
+                "manager": "dam",
+                "subKind": "darling",
+                "name": bundle.stem,
+                "comment": "macOS .app bundle in shared Darling root",
+                "categories": "Utility;Application;",
+                "icon": "applications-other",
+                "iconUri": "",
+                "exec": f'anid-dam --run "{bundle}"',
+                "desktopPath": "",
+                "targetPath": str(bundle),
+                "installDir": str(bundle),
+                "format": "APP",
+                "space": "darling-root",
+                "sizeBytes": dir_size_bytes(bundle),
+            })
+
+    return apps
+
+
+def collect_lam_apps() -> list[dict]:
+    apps: list[dict] = []
+    seen_ids: set[str] = set()
+
+    # 1. Integrated AppImages & LAM desktop wrappers
+    if APPS_DIR.is_dir():
+        for df in sorted(list(APPS_DIR.glob("anid-appimage-*.desktop")) + list(APPS_DIR.glob("anid-lam-*.desktop"))):
+            if df.name == "anid-lam.desktop":
+                continue
+            ent = read_desktop_entry(df)
+            if not ent:
+                continue
+            exec_line = ent.get("Exec", "")
+            target = ""
+            try:
+                toks = shlex.split(exec_line)
+                if toks:
+                    target = toks[0]
+            except ValueError:
+                pass
+            size_bytes = Path(target).stat().st_size if target and Path(target).is_file() else 0
+            seen_ids.add(df.stem)
+            apps.append({
+                "id": df.stem,
+                "manager": "lam",
+                "subKind": "appimage",
+                "name": ent.get("Name") or df.stem,
+                "comment": ent.get("Comment") or "Linux AppImage via Anid LAM",
+                "categories": ent.get("Categories") or "Utility;Application;",
+                "icon": ent.get("Icon") or "",
+                "iconUri": resolve_icon_uri(ent.get("Icon", "")),
+                "exec": exec_line,
+                "desktopPath": str(df),
+                "targetPath": target,
+                "installDir": str(Path(target).parent) if target else "",
+                "format": "APPIMAGE",
+                "space": "system",
+                "sizeBytes": size_bytes,
+            })
+
+    # 2. Native pacman packages converted & installed by AnidOS LAM (Packager: AnidOS LAM)
+    if shutil.which("pacman"):
+        try:
+            r = subprocess.run(["pacman", "-Qmi"], capture_output=True, text=True, timeout=6)
+            if r.returncode == 0:
+                cur: dict[str, str] = {}
+                lam_pkgs: list[dict[str, str]] = []
+                for line in r.stdout.splitlines() + [""]:
+                    if not line.strip():
+                        if "AnidOS LAM" in cur.get("Packager", ""):
+                            lam_pkgs.append(cur)
+                        cur = {}
+                    elif ":" in line and not line[0].isspace():
+                        k, v = line.split(":", 1)
+                        cur[k.strip()] = v.strip()
+
+                for pkg in lam_pkgs:
+                    pname = pkg.get("Name", "")
+                    if not pname:
+                        continue
+                    desktop_path = ""
+                    ent: dict[str, str] = {}
+                    ql = subprocess.run(["pacman", "-Qlq", pname], capture_output=True, text=True, timeout=3)
+                    if ql.returncode == 0:
+                        for f in ql.stdout.splitlines():
+                            if f.endswith(".desktop") and Path(f).is_file():
+                                desktop_path = f
+                                ent = read_desktop_entry(Path(f))
+                                break
+                    apps.append({
+                        "id": f"pacman:{pname}",
+                        "manager": "lam",
+                        "subKind": "pacman",
+                        "packageName": pname,
+                        "name": ent.get("Name") or pname,
+                        "comment": ent.get("Comment") or pkg.get("Description") or f"Converted Linux Package ({pname})",
+                        "categories": ent.get("Categories") or "Utility;Application;",
+                        "icon": ent.get("Icon") or "system-software-install",
+                        "iconUri": resolve_icon_uri(ent.get("Icon", "")),
+                        "exec": ent.get("Exec") or pname,
+                        "desktopPath": desktop_path,
+                        "format": "ARCH PKG",
+                        "version": pkg.get("Version", ""),
+                        "space": "pacman",
+                        "sizeBytes": 0,
+                    })
+        except Exception:
+            pass
+
+    # 3. Flatpak apps (if flatpak is installed)
+    if shutil.which("flatpak"):
+        try:
+            r = subprocess.run(
+                ["flatpak", "list", "--app", "--columns=application,name,version"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if r.returncode == 0:
+                for line in r.stdout.splitlines():
+                    parts = line.split("\t")
+                    if len(parts) >= 2 and parts[0].strip():
+                        app_id = parts[0].strip()
+                        apps.append({
+                            "id": f"flatpak:{app_id}",
+                            "manager": "lam",
+                            "subKind": "flatpak",
+                            "packageName": app_id,
+                            "name": parts[1].strip() or app_id,
+                            "comment": f"Flatpak ({app_id})",
+                            "categories": "Utility;Application;",
+                            "icon": app_id,
+                            "iconUri": resolve_icon_uri(app_id),
+                            "exec": f"flatpak run {app_id}",
+                            "desktopPath": "",
+                            "format": "FLATPAK",
+                            "version": parts[2].strip() if len(parts) > 2 else "",
+                            "space": "flatpak",
+                            "sizeBytes": 0,
+                        })
+        except Exception:
+            pass
+
+    return apps
+
+
+def get_runners() -> list[dict]:
+    wam_bin = BIN_DIR / "anid-wam"
+    if wam_bin.is_file():
+        try:
+            r = subprocess.run([str(wam_bin), "--list-runners"], capture_output=True, text=True, timeout=4)
+            if r.returncode == 0:
+                d = json.loads(r.stdout)
+                return d.get("runners", [])
+        except Exception:
+            pass
+    return []
+
+
+def collect_all() -> dict:
+    wam = collect_wam_apps()
+    mam = collect_mam_apps()
+    dam = collect_dam_apps()
+    lam = collect_lam_apps()
+    all_apps = wam + mam + dam + lam
+
+    def proc_running(pat: str) -> bool:
+        try:
+            return subprocess.run(["pgrep", "-f", pat], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except Exception:
+            return False
+
+    stats = {
+        "totalApps": len(all_apps),
+        "counts": {"wam": len(wam), "mam": len(mam), "dam": len(dam), "lam": len(lam)},
+        "bytes": {
+            "wam": dir_size_bytes(WAM_PREFIXES) + dir_size_bytes(WAM_SHADERS),
+            "mam": dir_size_bytes(WAYDROID_DATA) + dir_size_bytes(MAM_DIR),
+            "dam": dir_size_bytes(DAM_DIR),
+            "lam": dir_size_bytes(LAM_DIR),
+        },
+        "runtimes": {
+            "wineserverRunning": proc_running(r"wineserver"),
+            "waydroidInstalled": bool(shutil.which("waydroid")),
+            "waydroidRunning": proc_running(r"waydroid.*session|lxc-start"),
+            "darlingInstalled": bool(
+                shutil.which("vibedarling")
+                or shutil.which("darling")
+                or Path("/usr/local/bin/vibedarling").exists()
+                or Path("/opt/vibedarling/bin/darling").exists()
+            ),
+            "darlingRunning": proc_running(r"vibedarling|darling.*shell"),
+            "flatpakInstalled": bool(shutil.which("flatpak")),
+        },
+    }
+    return {"ok": True, "apps": all_apps, "stats": stats, "runners": get_runners()}
+
+
+def _strip_field_codes(cmd_line: str) -> str:
+    return re.sub(r"\s+%[fFuUdDnNickvm]", "", cmd_line).strip()
+
+
+def cmd_launch(app_id: str, manager: str) -> int:
+    data = collect_all()
+    item = next((a for a in data["apps"] if a["id"] == app_id and a["manager"] == manager), None)
+    if not item:
+        print(json.dumps({"ok": False, "error": f"App not found: {manager}/{app_id}"}))
+        return 1
+
+    exec_cmd = _strip_field_codes(item.get("exec", ""))
+    if not exec_cmd:
+        print(json.dumps({"ok": False, "error": "No launch command configured for this app"}))
+        return 1
+
+    try:
+        toks = shlex.split(exec_cmd)
+        if manager == "mam":
+            # Verify real launch result instead of blind fire-and-forget!
+            pkg = item.get("packageId") or app_id
+            r = subprocess.run([os.path.expanduser("~/.local/bin/anid-mam"), "--launch", pkg], capture_output=True, text=True, timeout=25)
+            out = (r.stdout or "").strip()
+            if r.returncode != 0:
+                print(out if out.startswith("{") else json.dumps({"ok": False, "error": (r.stderr or out or "Waydroid launch failed")[:220]}))
+                return 1
+            print(out if out.startswith("{") else json.dumps({"ok": True, "launched": item["name"]}))
+            return 0
+        if manager == "dam":
+            r = subprocess.Popen(toks, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            import time
+            time.sleep(1.2)
+            rc = r.poll()
+            if rc is not None and rc != 0:
+                err = (r.stderr.read() or r.stdout.read() or f"exit {rc}").strip()[:220]
+                print(json.dumps({"ok": False, "error": err}))
+                return 1
+            print(json.dumps({"ok": True, "launched": item["name"]}))
+            return 0
+        subprocess.Popen(toks, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"ok": True, "launched": item["name"]}))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
+
+
+def cmd_edit(payload: dict) -> int:
+    app_id = payload.get("id", "")
+    manager = payload.get("manager", "")
+    data = collect_all()
+    item = next((a for a in data["apps"] if a["id"] == app_id and a["manager"] == manager), None)
+    if not item:
+        print(json.dumps({"ok": False, "error": f"App not found: {manager}/{app_id}"}))
+        return 1
+
+    desktop_path = Path(item["desktopPath"]) if item.get("desktopPath") else None
+    new_name = (payload.get("name") or item["name"]).strip()
+    new_comment = (payload.get("comment") if payload.get("comment") is not None else item["comment"]).strip()
+    new_icon = (payload.get("icon") if payload.get("icon") is not None else item["icon"]).strip()
+    new_cats = (payload.get("categories") if payload.get("categories") is not None else item["categories"]).strip()
+    new_exec = (payload.get("exec") or "").strip()
+
+    if manager == "wam":
+        mode = (payload.get("wamMode") or item.get("wamMode") or "app").strip()
+        runner = (payload.get("wamRunner") if payload.get("wamRunner") is not None else item.get("wamRunner", "")).strip()
+        space = (payload.get("wamSpace") or item.get("wamSpace") or ("shared-game" if mode == "game" else "shared-app")).strip()
+        gamescope = bool(payload.get("wamGamescope", item.get("wamGamescope", False)))
+        tricks = payload.get("wamTricks", item.get("wamTricks", []))
+        if isinstance(tricks, str):
+            tricks = [t.strip() for t in tricks.split(",") if t.strip()]
+        target = (payload.get("targetPath") or item.get("targetPath") or "").strip()
+
+        if not payload.get("customExecEdited") and target:
+            parts = ["anid-wam", "--launch", "--mode", mode, "--space", space]
+            if runner:
+                parts += ["--runner", runner]
+            if tricks:
+                parts += ["--tricks", ",".join(tricks)]
+            if gamescope and mode == "game":
+                parts.append("--gamescope")
+            new_exec = " ".join(shlex.quote(p) for p in parts) + f' "{target}"'
+
+        sha = item.get("sha256", "")
+        if target and WAM_RULES_DB.parent.is_dir():
+            try:
+                with sqlite3.connect(WAM_RULES_DB) as conn:
+                    if sha:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO rules (sha256, path, mode, runner, tricks, space, gamescope) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (sha, target, mode, runner, ",".join(tricks), space, 1 if gamescope else 0),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE rules SET mode = ?, runner = ?, tricks = ?, space = ?, gamescope = ? WHERE path = ?",
+                            (mode, runner, ",".join(tricks), space, 1 if gamescope else 0, target),
+                        )
+            except sqlite3.Error:
+                pass
+
+    if desktop_path and str(desktop_path).startswith(str(APPS_DIR)):
+        updates: dict[str, str | None] = {
+            "Name": new_name,
+            "Comment": new_comment,
+            "Icon": new_icon or "applications-system",
+            "Categories": new_cats or "Utility;Application;",
+        }
+        if new_exec:
+            updates["Exec"] = new_exec
+        if manager == "wam":
+            updates["X-Anid-Manager"] = "wam"
+            updates["X-Anid-Space"] = payload.get("wamSpace") or item.get("wamSpace") or "shared-app"
+        update_desktop_entry(desktop_path, updates)
+
+    refresh_launcher()
+    print(json.dumps({"ok": True, "message": f"Saved changes for {new_name}"}))
+    return 0
+
+
+def _clean_matching_lnks(install_dir: Path) -> None:
+    if not WAM_PREFIXES.is_dir():
+        return
+    needle = install_dir.name.lower()
+    for lnk in WAM_PREFIXES.rglob("*.lnk"):
+        try:
+            raw = lnk.read_bytes().decode("latin-1", errors="ignore").lower()
+            if needle and needle in raw:
+                lnk.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def cmd_delete(app_id: str, manager: str, remove_files: bool) -> int:
+    data = collect_all()
+    item = next((a for a in data["apps"] if a["id"] == app_id and a["manager"] == manager), None)
+    if not item:
+        print(json.dumps({"ok": False, "error": f"App not found: {manager}/{app_id}"}))
+        return 1
+
+    notes: list[str] = []
+    desktop_path = Path(item["desktopPath"]) if item.get("desktopPath") else None
+
+    if manager == "wam":
+        if desktop_path and str(desktop_path).startswith(str(APPS_DIR)) and desktop_path.is_file():
+            desktop_path.unlink(missing_ok=True)
+            notes.append("removed launcher shortcut")
+
+        ico = item.get("icon", "")
+        if ico and ico.startswith(str(ICONS_DIR)):
+            Path(ico).unlink(missing_ok=True)
+
+        target = item.get("targetPath", "")
+        sha = item.get("sha256", "")
+        if WAM_RULES_DB.is_file() and (sha or target):
+            try:
+                with sqlite3.connect(WAM_RULES_DB) as conn:
+                    if sha:
+                        conn.execute("DELETE FROM rules WHERE sha256 = ?", (sha,))
+                    if target:
+                        conn.execute("DELETE FROM rules WHERE path = ?", (target,))
+            except sqlite3.Error:
+                pass
+
+        inst_dir = Path(item["installDir"]) if item.get("installDir") else None
+        if remove_files and inst_dir and is_safe_uninstall_dir(inst_dir):
+            _clean_matching_lnks(inst_dir)
+            shutil.rmtree(inst_dir, ignore_errors=True)
+            notes.append(f"deleted app folder ({inst_dir.name})")
+
+    elif manager == "mam":
+        pkg = item.get("packageId", "")
+        if pkg and shutil.which("waydroid"):
+            r = subprocess.run(["waydroid", "app", "remove", pkg], capture_output=True, text=True, timeout=20)
+            if r.returncode == 0:
+                notes.append("uninstalled from Waydroid")
+        if desktop_path and str(desktop_path).startswith(str(APPS_DIR)):
+            desktop_path.unlink(missing_ok=True)
+            notes.append("removed launcher shortcut")
+        if remove_files and pkg:
+            obb_dir = WAYDROID_DATA / "data/media/0/Android/obb" / pkg
+            if obb_dir.is_dir():
+                shutil.rmtree(obb_dir, ignore_errors=True)
+                notes.append("removed OBB expansion files")
+
+    elif manager == "dam":
+        if desktop_path and str(desktop_path).startswith(str(APPS_DIR)):
+            desktop_path.unlink(missing_ok=True)
+            notes.append("removed launcher shortcut")
+        ico = item.get("icon", "")
+        if ico and ico.startswith(str(ICONS_DIR)):
+            Path(ico).unlink(missing_ok=True)
+        inst_dir = Path(item["installDir"]) if item.get("installDir") else None
+        if remove_files and inst_dir and is_safe_uninstall_dir(inst_dir):
+            shutil.rmtree(inst_dir, ignore_errors=True)
+            notes.append(f"deleted {inst_dir.name}")
+
+    elif manager == "lam":
+        sk = item.get("subKind", "")
+        if sk == "appimage":
+            if desktop_path and str(desktop_path).startswith(str(APPS_DIR)):
+                desktop_path.unlink(missing_ok=True)
+                notes.append("removed launcher shortcut")
+            ico = item.get("icon", "")
+            if ico and ico.startswith(str(ICONS_DIR)):
+                Path(ico).unlink(missing_ok=True)
+            tp = Path(item["targetPath"]) if item.get("targetPath") else None
+            if remove_files and tp and str(tp.resolve()).startswith(str(LAM_APPIMAGES.resolve()) + "/"):
+                tp.unlink(missing_ok=True)
+                notes.append("deleted AppImage")
+        elif sk == "pacman":
+            pname = item.get("packageName", "")
+            if pname and shutil.which("pacman"):
+                cmd = ["pkexec", "pacman", "-R", "--noconfirm", pname] if os.geteuid() != 0 and shutil.which("pkexec") else ["pacman", "-R", "--noconfirm", pname]
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+                if r.returncode != 0:
+                    print(json.dumps({"ok": False, "error": f"Failed to uninstall package {pname}: {(r.stderr or r.stdout).strip()}"}))
+                    return 1
+                notes.append(f"removed pacman package {pname}")
+        elif sk == "flatpak":
+            fid = item.get("packageName", "")
+            if fid and shutil.which("flatpak"):
+                r = subprocess.run(["flatpak", "uninstall", "-y", fid], capture_output=True, text=True, timeout=45)
+                if r.returncode != 0:
+                    print(json.dumps({"ok": False, "error": (r.stderr or r.stdout).strip()}))
+                    return 1
+                notes.append(f"removed flatpak {fid}")
+
+    refresh_launcher()
+    summary = ", ".join(notes) if notes else "entry removed"
+    print(json.dumps({"ok": True, "message": f"Removed {item['name']} ({summary})"}))
+    return 0
+
+
+def cmd_maintenance(action: str) -> int:
+    if action == "sync-wam":
+        wam = BIN_DIR / "anid-wam"
+        r = subprocess.run([str(wam), "--sync-shortcuts"], capture_output=True, text=True, timeout=15)
+        try:
+            d = json.loads(r.stdout)
+            regs = d.get("registered", [])
+            print(json.dumps({"ok": True, "message": f"Synced {len(regs)} Windows shortcut(s) to App Launcher"}))
+            return 0
+        except Exception:
+            print(json.dumps({"ok": r.returncode == 0, "message": r.stdout.strip() or "Shortcut sync complete"}))
+            return 0
+
+    if action == "reclaim-wam":
+        try:
+            sock = f"/run/user/{os.getuid()}/anid/router.sock"
+            if os.path.exists(sock):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(1.0)
+                    s.connect(sock)
+                    s.sendall(b'{"action":"evict_memory"}')
+        except OSError:
+            pass
+        if shutil.which("wineserver"):
+            for pname in ("shared-app", "shared-game"):
+                p = WAM_PREFIXES / pname
+                if p.is_dir():
+                    env = os.environ.copy()
+                    env["WINEPREFIX"] = str(p)
+                    subprocess.run(["wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"ok": True, "message": "Stopped idle Wine servers and reclaimed Windows memory buffers."}))
+        return 0
+
+    if action == "reclaim-mam":
+        mam = BIN_DIR / "anid-mam"
+        if mam.is_file():
+            subprocess.run([str(mam), "--reclaim-memory"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"ok": True, "message": "Requested Waydroid session stop / Android memory reclaim."}))
+        return 0
+
+    if action == "reclaim-dam":
+        dam = BIN_DIR / "anid-dam"
+        if dam.is_file():
+            subprocess.run([str(dam), "--shutdown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"ok": True, "message": "Reclaimed idle Darling/VibeDarling processes."}))
+        return 0
+
+    if action == "clear-shaders":
+        if WAM_SHADERS.is_dir():
+            shutil.rmtree(WAM_SHADERS, ignore_errors=True)
+            WAM_SHADERS.mkdir(parents=True, exist_ok=True)
+        print(json.dumps({"ok": True, "message": "Cleared shared DXVK / VKD3D shader cache."}))
+        return 0
+
+    print(json.dumps({"ok": False, "error": f"Unknown maintenance action: {action}"}))
+    return 1
+
+
+RUNNER_SOURCES = [
+    {
+        "sourceId": "proton-cachyos",
+        "title": "Proton-CachyOS",
+        "subtitle": "High-performance Proton builds (includes x86-64-v3 CPU optimized releases)",
+        "kind": "proton",
+        "repo": "CachyOS/proton-cachyos",
+        "url": "https://api.github.com/repos/CachyOS/proton-cachyos/releases?per_page=20",
+    },
+    {
+        "sourceId": "ge-proton",
+        "title": "GE-Proton",
+        "subtitle": "GloriousEggroll custom Proton with upstream patches & media codecs",
+        "kind": "proton",
+        "repo": "GloriousEggroll/proton-ge-custom",
+        "url": "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=15",
+    },
+    {
+        "sourceId": "kron4ek-wine",
+        "title": "Kron4ek Wine-Builds",
+        "subtitle": "Clean Vanilla, Staging & Staging-TKG standalone Wine builds for apps",
+        "kind": "wine",
+        "repo": "Kron4ek/Wine-Builds",
+        "url": "https://api.github.com/repos/Kron4ek/Wine-Builds/releases?per_page=15",
+    },
+    {
+        "sourceId": "wine-ge",
+        "title": "Wine-GE Custom",
+        "subtitle": "Legacy Wine-GE builds with game fixes for non-Steam prefixes",
+        "kind": "wine",
+        "repo": "GloriousEggroll/wine-ge-custom",
+        "url": "https://api.github.com/repos/GloriousEggroll/wine-ge-custom/releases?per_page=10",
+    },
+]
+
+
+def _load_wam_config() -> dict:
+    if WAM_CONFIG.is_file():
+        try:
+            return json.loads(WAM_CONFIG.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"defaultGameRunner": "", "defaultAppRunner": ""}
+
+
+def _save_wam_config(cfg: dict) -> None:
+    WAM_DIR.mkdir(parents=True, exist_ok=True)
+    WAM_CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def _emit_runner_progress(stage: str, percent: int, message: str, done: bool = False, extra: dict | None = None) -> None:
+    payload = {"stage": stage, "percent": percent, "message": message, "done": done}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload), flush=True)
+
+
+def _list_installed_runners_detailed() -> list[dict]:
+    cfg = _load_wam_config()
+    def_game = cfg.get("defaultGameRunner", "")
+    def_app = cfg.get("defaultAppRunner", "")
+    out: list[dict] = []
+    seen_paths: set[str] = set()
+
+    for cdir, removable in (
+        (STEAM_COMPAT_USER, True),
+        (HOME / ".steam/root/compatibilitytools.d", True),
+        (Path("/usr/share/steam/compatibilitytools.d"), False),
+    ):
+        if not cdir.is_dir():
+            continue
+        for entry in sorted(cdir.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_dir() or not (entry / "proton").exists():
+                continue
+            real = str(entry.resolve())
+            if real in seen_paths:
+                continue
+            seen_paths.add(real)
+            rid = f"proton:{entry.name}"
+            out.append({
+                "id": rid,
+                "name": entry.name,
+                "kind": "proton",
+                "archTag": "x86_64_v3" if "v3" in entry.name.lower() else ("x86_64_v4" if "v4" in entry.name.lower() else "x86_64"),
+                "path": str(entry),
+                "removable": removable and str(entry.resolve()).startswith(str(HOME.resolve())),
+                "sizeBytes": dir_size_bytes(entry, max_entries=16000),
+                "isDefaultGame": def_game == rid,
+                "isDefaultApp": def_app == rid,
+            })
+
+    if WAM_RUNNERS.is_dir():
+        for entry in sorted(WAM_RUNNERS.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_dir():
+                continue
+            wb = next((entry / rel for rel in ("bin/wine", "bin/wine64", "wine") if (entry / rel).is_file()), None)
+            if not wb:
+                continue
+            rid = f"wine:{entry.name}"
+            out.append({
+                "id": rid,
+                "name": entry.name,
+                "kind": "wine",
+                "archTag": "wow64" if "wow64" in entry.name.lower() else "x86_64",
+                "path": str(entry),
+                "removable": True,
+                "sizeBytes": dir_size_bytes(entry, max_entries=16000),
+                "isDefaultGame": def_game == rid,
+                "isDefaultApp": def_app == rid,
+            })
+
+    if shutil.which("umu-run"):
+        out.append({
+            "id": "umu-auto",
+            "name": "UMU Launcher (Auto Proton)",
+            "kind": "proton",
+            "archTag": "auto",
+            "path": shutil.which("umu-run") or "umu-run",
+            "removable": False,
+            "sizeBytes": 0,
+            "isDefaultGame": def_game == "umu-auto",
+            "isDefaultApp": def_app == "umu-auto",
+        })
+
+    if shutil.which("wine"):
+        out.append({
+            "id": "wine-system",
+            "name": "System Wine",
+            "kind": "wine",
+            "archTag": "system",
+            "path": shutil.which("wine") or "wine",
+            "removable": False,
+            "sizeBytes": 0,
+            "isDefaultGame": def_game == "wine-system",
+            "isDefaultApp": def_app == "wine-system",
+        })
+
+    return out
+
+
+def _fetch_github_releases(url: str) -> list[dict]:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "AtriumOS-AppManager/0.1", "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _build_catalog_source(src: dict, installed_names: set[str]) -> dict:
+    releases_out: list[dict] = []
+    err_msg = ""
+    try:
+        raw_rels = _fetch_github_releases(src["url"])
+        for rel in raw_rels:
+            tag = (rel.get("tag_name") or "").strip()
+            rname = (rel.get("name") or tag).strip()
+            pub = (rel.get("published_at") or "")[:10]
+            for asset in rel.get("assets", []):
+                aname = asset.get("name") or ""
+                low = aname.lower()
+                if not low.endswith((".tar.gz", ".tar.xz", ".tar.zst", ".tgz", ".txz")):
+                    continue
+                if "sha512" in low or "sha256" in low or low.endswith(".sum") or ("x86." in low and "x86_64" not in low):
+                    continue
+                if os.uname().machine == "x86_64" and ("arm64" in low or "aarch64" in low):
+                    continue
+                # Strip extension for display folder prediction
+                clean_stem = re.sub(r"\.(tar\.(gz|xz|zst)|tgz|txz)$", "", aname, flags=re.IGNORECASE)
+                # Also map cachyos naming patterns cleanly
+                arch_tag = "x86_64_v3" if ("_v3" in low or "-v3" in low or "x86_64_v3" in low) else (
+                    "x86_64_v4" if ("_v4" in low or "-v4" in low) else (
+                        "wow64" if "wow64" in low else "x86_64"
+                    )
+                )
+                variant = "Staging-TKG" if "staging-tkg" in low else (
+                    "Staging" if "staging" in low else (
+                        "CPU v3 Optimized" if arch_tag == "x86_64_v3" else (
+                            "Standard" if src["kind"] == "proton" else "Wine"
+                        )
+                    )
+                )
+                display_name = clean_stem
+                is_inst = any(clean_stem.lower() == n or (tag and tag.lower() in n and (arch_tag != "x86_64_v3" or "v3" in n)) for n in installed_names)
+                releases_out.append({
+                    "id": f"{src['sourceId']}:{aname}",
+                    "sourceId": src["sourceId"],
+                    "name": display_name,
+                    "tag": tag or rname,
+                    "variant": variant,
+                    "archTag": arch_tag,
+                    "isV3": arch_tag == "x86_64_v3",
+                    "kind": src["kind"],
+                    "published": pub,
+                    "sizeBytes": int(asset.get("size") or 0),
+                    "downloadUrl": asset.get("browser_download_url") or "",
+                    "assetName": aname,
+                    "installed": is_inst,
+                })
+    except Exception as exc:
+        err_msg = str(exc)
+
+    return {
+        "sourceId": src["sourceId"],
+        "title": src["title"],
+        "subtitle": src["subtitle"],
+        "kind": src["kind"],
+        "repo": src["repo"],
+        "error": err_msg,
+        "releases": releases_out[:24],
+    }
+
+
+def cmd_runners(force_refresh: bool) -> int:
+    installed = _list_installed_runners_detailed()
+    installed_names = {r["name"].lower() for r in installed}
+    cfg = _load_wam_config()
+
+    catalog = None
+    if not force_refresh and RUNNERS_CACHE.is_file():
+        try:
+            cached = json.loads(RUNNERS_CACHE.read_text(encoding="utf-8"))
+            if time.time() - cached.get("ts", 0) < 1800 and cached.get("sources"):
+                catalog = cached["sources"]
+                # Re-evaluate installed flags dynamically against live disk
+                for s in catalog:
+                    for rel in s.get("releases", []):
+                        nm = (rel.get("name") or "").lower()
+                        tg = (rel.get("tag") or "").lower()
+                        is_v3 = bool(rel.get("isV3"))
+                        rel["installed"] = any(
+                            nm == iname or (tg and tg in iname and (not is_v3 or "v3" in iname))
+                            for iname in installed_names
+                        )
+        except Exception:
+            catalog = None
+
+    if catalog is None:
+        catalog = [_build_catalog_source(src, installed_names) for src in RUNNER_SOURCES]
+        if any(s.get("releases") for s in catalog):
+            try:
+                RUNNERS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+                RUNNERS_CACHE.write_text(json.dumps({"ts": time.time(), "sources": catalog}), encoding="utf-8")
+            except OSError:
+                pass
+
+    print(json.dumps({
+        "ok": True,
+        "installed": installed,
+        "defaults": cfg,
+        "sources": catalog,
+    }))
+    return 0
+
+
+def cmd_runner_install(url: str, name: str, kind: str) -> int:
+    if not url or not url.startswith("https://"):
+        _emit_runner_progress("error", 100, "Invalid download URL", done=True)
+        return 1
+
+    target_root = STEAM_COMPAT_USER if kind == "proton" else WAM_RUNNERS
+    target_root.mkdir(parents=True, exist_ok=True)
+
+    clean_label = re.sub(r"[^A-Za-z0-9._+-]+", "-", name).strip("-") or "custom-runner"
+    archive_name = url.split("/")[-1].split("?")[0] or f"{clean_label}.tar.xz"
+
+    _emit_runner_progress("download", 5, f"Connecting to download {archive_name}…")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="anid-runner-") as td:
+            td_path = Path(td)
+            archive_path = td_path / archive_name
+            extract_dir = td_path / "extract"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+
+            req = urllib.request.Request(url, headers={"User-Agent": "AtriumOS-AppManager/0.1"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                total = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                last_pct = 5
+                with archive_path.open("wb") as out_f:
+                    while True:
+                        chunk = resp.read(131072)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = min(74, 5 + int((downloaded / total) * 70))
+                            if pct - last_pct >= 3:
+                                last_pct = pct
+                                mb_done = downloaded / (1024 * 1024)
+                                mb_tot = total / (1024 * 1024)
+                                _emit_runner_progress("download", pct, f"Downloading {clean_label} ({mb_done:.1f} / {mb_tot:.1f} MB)…")
+
+            _emit_runner_progress("extract", 78, f"Extracting {archive_name} (preserving links & permissions)…")
+            low = archive_name.lower()
+            if low.endswith((".tar.zst", ".tzst")):
+                r = subprocess.run(["tar", "--zstd", "-xf", str(archive_path), "-C", str(extract_dir)], capture_output=True, text=True)
+            else:
+                r = subprocess.run(["tar", "-xf", str(archive_path), "-C", str(extract_dir)], capture_output=True, text=True)
+            if r.returncode != 0:
+                _emit_runner_progress("error", 100, f"Extraction failed: {(r.stderr or r.stdout).strip()[:200]}", done=True)
+                return 1
+
+            _emit_runner_progress("install", 92, f"Registering {clean_label} with WAM & Steam…")
+            children = [p for p in extract_dir.iterdir() if p.is_dir()]
+            if len(children) == 1:
+                src_dir = children[0]
+                dest_dir = target_root / src_dir.name
+            else:
+                src_dir = extract_dir
+                dest_dir = target_root / clean_label
+
+            if dest_dir.exists():
+                shutil.rmtree(dest_dir, ignore_errors=True)
+            shutil.move(str(src_dir), str(dest_dir))
+
+            proton_bin = dest_dir / "proton"
+            if kind == "proton" and proton_bin.is_file():
+                proton_bin.chmod(proton_bin.stat().st_mode | 0o111)
+
+            _emit_runner_progress("done", 100, f"Installed {dest_dir.name} ({kind.upper()}) — ready to use!", done=True, extra={"installedPath": str(dest_dir)})
+            return 0
+    except Exception as exc:
+        _emit_runner_progress("error", 100, f"Runner install failed: {exc}", done=True)
+        return 1
+
+
+def cmd_runner_delete(runner_id: str) -> int:
+    for r in _list_installed_runners_detailed():
+        if r["id"] == runner_id:
+            if not r["removable"]:
+                print(json.dumps({"ok": False, "error": "System or built-in runtime cannot be deleted."}))
+                return 1
+            p = Path(r["path"]).resolve()
+            if str(p).startswith(str(STEAM_COMPAT_USER.resolve()) + "/") or str(p).startswith(str(WAM_RUNNERS.resolve()) + "/"):
+                shutil.rmtree(p, ignore_errors=True)
+                cfg = _load_wam_config()
+                if cfg.get("defaultGameRunner") == runner_id:
+                    cfg["defaultGameRunner"] = ""
+                if cfg.get("defaultAppRunner") == runner_id:
+                    cfg["defaultAppRunner"] = ""
+                _save_wam_config(cfg)
+                print(json.dumps({"ok": True, "message": f"Deleted runner {r['name']}"}))
+                return 0
+    print(json.dumps({"ok": False, "error": f"Runner not found: {runner_id}"}))
+    return 1
+
+
+def cmd_runner_default(mode: str, runner_id: str) -> int:
+    cfg = _load_wam_config()
+    if mode == "game":
+        cfg["defaultGameRunner"] = runner_id
+    else:
+        cfg["defaultAppRunner"] = runner_id
+    _save_wam_config(cfg)
+    print(json.dumps({"ok": True, "defaults": cfg, "message": f"Updated default {mode} runner"}))
+    return 0
+
+
+def cmd_pick_install() -> int:
+    picked = ""
+    if shutil.which("zenity"):
+        r = subprocess.run(
+            [
+                "zenity", "--file-selection",
+                "--title=Select Package to Open with Anid App Manager",
+                "--file-filter=All Supported Packages | *.exe *.msi *.msix *.msixbundle *.appx *.appxbundle *.bat *.cmd *.apk *.xapk *.apkm *.apks *.aab *.obb *.dmg *.pkg *.AppImage *.appimage *.deb *.rpm *.flatpak *.flatpakref",
+                "--file-filter=All Files | *",
+            ],
+            capture_output=True, text=True,
+        )
+        if r.returncode == 0:
+            picked = r.stdout.strip()
+    elif shutil.which("kdialog"):
+        r = subprocess.run(
+            ["kdialog", "--getopenfilename", str(HOME / "Downloads"),
+             "*.exe *.msi *.msix *.msixbundle *.apk *.xapk *.dmg *.pkg *.AppImage *.deb *.rpm *.flatpak|App Packages"],
+            capture_output=True, text=True,
+        )
+        if r.returncode == 0:
+            picked = r.stdout.strip()
+
+    if not picked:
+        print(json.dumps({"ok": False, "cancelled": True, "message": "No package selected"}))
+        return 0
+
+    low = picked.lower()
+    mgr = "wam"
+    if low.endswith((".apk", ".xapk", ".apkm", ".apks", ".aab", ".obb")):
+        mgr = "mam"
+    elif low.endswith((".dmg", ".pkg", ".app")):
+        mgr = "dam"
+    elif low.endswith((".appimage", ".deb", ".rpm", ".flatpak", ".flatpakref")):
+        mgr = "lam"
+
+    script = BIN_DIR / f"anid-{mgr}"
+    # Open directly via Quickshell AppRunner (anid-mam/lam/dam do not take --gui)
+    if shutil.which("qs"):
+        subprocess.Popen(["qs", "ipc", "call", "runner", "open", mgr, picked], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen([str(script), picked], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(json.dumps({"ok": True, "manager": mgr, "file": picked, "message": f"Opening {Path(picked).name} in {mgr.upper()}"}))
+    return 0
+
+
+def _pacman_ver(pkg: str) -> str:
+    try:
+        r = subprocess.run(["pacman", "-Q", pkg], capture_output=True, text=True, timeout=4)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip().split()[-1]
+    except Exception:
+        pass
+    return "Not installed"
+
+
+def cmd_runtime_status() -> int:
+    compat_dir = Path(os.path.expanduser("~/.local/share/Steam/compatibilitytools.d"))
+    user_protons = sorted([p.name for p in compat_dir.glob("*Proton-CachyOS*")]) if compat_dir.is_dir() else []
+    prism_v = Path(os.path.expanduser("~/.hermes/tools/prism-llama-vulkan"))
+    prism_ver = "Installed" if (prism_v.is_dir() and any(prism_v.rglob("llama-server"))) else _pacman_ver("llama-cpp")
+    if prism_v.is_dir():
+        for d in sorted(prism_v.iterdir()):
+            if d.is_dir() and "prism" in d.name:
+                prism_ver = d.name
+                break
+    runtimes = [
+        {"id": "proton", "name": "Proton-CachyOS", "version": _pacman_ver("proton-cachyos-slr") + (f" (+ {user_protons[-1]})" if user_protons else ""), "installed": _pacman_ver("proton-cachyos-slr") != "Not installed" or bool(user_protons)},
+        {"id": "wine", "name": "Wine Staging & CachyOS", "version": _pacman_ver("wine-staging"), "installed": _pacman_ver("wine-staging") != "Not installed"},
+        {"id": "waydroid", "name": "Waydroid & GAPPS Image", "version": f"{_pacman_ver('waydroid')} / img {_pacman_ver('waydroid-image')}", "installed": _pacman_ver("waydroid") != "Not installed"},
+        {"id": "darling", "name": "VibeDarling (macOS DAM)", "version": "Installed (/opt/vibedarling)" if Path("/opt/vibedarling/bin/darling").is_file() else "Not installed", "installed": Path("/opt/vibedarling/bin/darling").is_file()},
+        {"id": "llama", "name": "PrismML llama.cpp (Ternary Bonsai)", "version": prism_ver, "installed": prism_ver != "Not installed"},
+    ]
+    print(json.dumps({"ok": True, "runtimes": runtimes}))
+    return 0
+
+
+def cmd_runtime_update(target: str) -> int:
+    def _emit(stage: str, pct: int, msg: str, done: bool = False) -> None:
+        print(json.dumps({"stage": stage, "percent": pct, "message": msg, "done": done}), flush=True)
+
+    targets = ["proton", "wine", "waydroid", "darling", "llama"] if target == "all" else [target]
+    pacman_pkgs = []
+    if "proton" in targets:
+        pacman_pkgs += ["proton-cachyos-slr", "umu-launcher", "protontricks"]
+    if "wine" in targets:
+        pacman_pkgs += ["wine-staging", "wine-cachyos-opt", "winetricks"]
+    if "waydroid" in targets:
+        pacman_pkgs += ["waydroid", "waydroid-image"]
+    if "llama" in targets:
+        pacman_pkgs += ["llama-cpp"]
+
+    if pacman_pkgs:
+        _emit("pacman", 25, f"Updating system runtimes ({', '.join(pacman_pkgs)})…")
+        r = subprocess.run(["pkexec", "/usr/bin/pacman", "-Sy", "--needed", "--noconfirm", *pacman_pkgs], capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            _emit("error", 0, (r.stderr or r.stdout or "pacman update failed")[:220], done=True)
+            return 1
+
+    if "waydroid" in targets and shutil.which("waydroid"):
+        _emit("waydroid", 55, "Refreshing Waydroid container images…")
+        subprocess.run(["pkexec", "waydroid", "upgrade", "-o"], capture_output=True, text=True, timeout=180)
+
+    if "darling" in targets:
+        src = Path(os.path.expanduser("~/.cache/vibedarling-src"))
+        if (src / ".git").is_dir():
+            _emit("darling", 75, "Pulling latest VibeDarling source…")
+            subprocess.run(["git", "-C", str(src), "pull", "--ff-only"], check=False)
+            subprocess.run(["git", "-C", str(src), "submodule", "update", "--init", "--recursive"], check=False)
+        else:
+            _emit("darling", 75, "VibeDarling source not cached (run Darling setup once to enable incremental rebuilds).")
+
+    if "llama" in targets:
+        _emit("llama", 88, "Checking latest PrismML llama.cpp (Ternary Bonsai fork) release…")
+        import urllib.request
+        try:
+            req = urllib.request.Request("https://api.github.com/repos/PrismML-Eng/llama.cpp/releases/latest", headers={"User-Agent": "AtriumOS-Updater/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                rel = json.loads(resp.read().decode("utf-8"))
+            tag = rel.get("tag_name", "")
+            _emit("llama", 92, f"Latest PrismML llama.cpp tag: {tag}" if tag else "PrismML llama.cpp up to date.")
+        except Exception:
+            pass
+
+    _emit("done", 100, "Runtime update complete.", done=True)
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="anid-apps", description="AnidOS Unified App Manager CLI")
+    sub = parser.add_subparsers(dest="cmd")
+
+    sub.add_parser("list", help="List all managed apps & runtime stats JSON")
+
+    p_launch = sub.add_parser("launch", help="Launch a managed app")
+    p_launch.add_argument("--id", required=True)
+    p_launch.add_argument("--manager", required=True, choices=["wam", "mam", "dam", "lam"])
+
+    p_edit = sub.add_parser("edit", help="Update desktop & runtime settings for a managed app")
+    p_edit.add_argument("--payload-b64", default="", help="Base64-encoded JSON edit payload")
+    p_edit.add_argument("--payload-json", default="", help="Raw JSON edit payload")
+
+    p_del = sub.add_parser("delete", help="Uninstall / delete a managed app")
+    p_del.add_argument("--id", required=True)
+    p_del.add_argument("--manager", required=True, choices=["wam", "mam", "dam", "lam"])
+    p_del.add_argument("--remove-files", type=int, default=1)
+
+    p_maint = sub.add_parser("maintenance", help="Run subsystem maintenance action")
+    p_maint.add_argument("--action", required=True, choices=["sync-wam", "reclaim-wam", "reclaim-mam", "reclaim-dam", "clear-shaders"])
+
+    sub.add_parser("pick-install", help="Open native file chooser to install a package via WAM/MAM/DAM/LAM")
+
+    p_run = sub.add_parser("runners", help="List installed & downloadable Wine/Proton runners (ProtonPlus catalog)")
+    p_run.add_argument("--refresh", action="store_true")
+
+    p_rinst = sub.add_parser("runner-install", help="Download and install a Wine or Proton build")
+    p_rinst.add_argument("--url", required=True)
+    p_rinst.add_argument("--name", required=True)
+    p_rinst.add_argument("--kind", required=True, choices=["proton", "wine"])
+
+    p_rdel = sub.add_parser("runner-delete", help="Delete a user-installed Wine/Proton build")
+    p_rdel.add_argument("--id", required=True)
+
+    p_rdef = sub.add_parser("runner-default", help="Set default runner for games or apps")
+    p_rdef.add_argument("--mode", required=True, choices=["game", "app"])
+    p_rdef.add_argument("--id", required=True)
+
+    sub.add_parser("runtime-status", help="List versions of Proton, Wine, Waydroid, Darling & PrismML llama.cpp")
+    p_rupd = sub.add_parser("runtime-update", help="One-click update for OS runtimes")
+    p_rupd.add_argument("--target", default="all", choices=["all", "proton", "wine", "waydroid", "darling", "llama"])
+
+    args = parser.parse_args()
+    if args.cmd == "list" or not args.cmd:
+        print(json.dumps(collect_all()))
+        return
+    if args.cmd == "launch":
+        sys.exit(cmd_launch(args.id, args.manager))
+    if args.cmd == "edit":
+        if args.payload_json:
+            raw = args.payload_json
+        elif args.payload_b64:
+            raw = base64.b64decode(args.payload_b64).decode("utf-8")
+        else:
+            raw = sys.stdin.read()
+        sys.exit(cmd_edit(json.loads(raw)))
+    if args.cmd == "delete":
+        sys.exit(cmd_delete(args.id, args.manager, bool(args.remove_files)))
+    if args.cmd == "maintenance":
+        sys.exit(cmd_maintenance(args.action))
+    if args.cmd == "pick-install":
+        sys.exit(cmd_pick_install())
+    if args.cmd == "runners":
+        sys.exit(cmd_runners(bool(args.refresh)))
+    if args.cmd == "runner-install":
+        sys.exit(cmd_runner_install(args.url, args.name, args.kind))
+    if args.cmd == "runner-delete":
+        sys.exit(cmd_runner_delete(args.id))
+    if args.cmd == "runner-default":
+        sys.exit(cmd_runner_default(args.mode, args.id))
+    if args.cmd == "runtime-status":
+        sys.exit(cmd_runtime_status())
+    if args.cmd == "runtime-update":
+        sys.exit(cmd_runtime_update(args.target))
+
+
+if __name__ == "__main__":
+    main()

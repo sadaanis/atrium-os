@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""AnidOS Mobile App Manager (MAM).
+
+Inspects Android packages (.apk, .xapk, .apkm, .apks, .aab, .obb), installs
+them cleanly into Waydroid (including split APKs and OBB expansion files),
+creates XDG desktop entries, and refreshes the AnidOS App Launcher.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+CACHE_ICONS = Path(os.path.expanduser("~/.cache/anid/mam/icons"))
+APPS_DIR = Path(os.path.expanduser("~/.local/share/applications"))
+WAYDROID_OBB_BASE = Path(os.path.expanduser("~/.local/share/waydroid/data/media/0/Android/obb"))
+INSTALL_LOCK = Path(f"/run/user/{os.getuid()}/anid/mam-installing.lock")
+
+
+def emit(stage: str, percent: int, message: str, done: bool = False, extra: dict | None = None) -> None:
+    payload = {"stage": stage, "percent": percent, "message": message, "done": done}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload), flush=True)
+
+
+def parse_axml_strings(data: bytes) -> list[str]:
+    """Extract UTF-8 and UTF-16LE string pool entries from compiled AndroidManifest.xml."""
+    strings: list[str] = []
+    if len(data) < 24 or struct.unpack_from("<H", data, 0)[0] != 0x0003:
+        return strings
+    # Search ResStringPool header (type 0x0001)
+    pos = 8
+    while pos + 28 <= len(data):
+        chunk_type, hdr_size, chunk_size = struct.unpack_from("<HHI", data, pos)
+        if chunk_size < 8 or pos + chunk_size > len(data):
+            break
+        if chunk_type == 0x0001 and hdr_size >= 28:
+            str_count, _style_count, flags, strings_start = struct.unpack_from("<IIII", data, pos + 8)
+            is_utf8 = bool(flags & (1 << 8))
+            offsets_pos = pos + hdr_size
+            pool_base = pos + strings_start
+            for i in range(min(str_count, 500)):
+                off_idx = offsets_pos + i * 4
+                if off_idx + 4 > pos + chunk_size:
+                    break
+                rel_off = struct.unpack_from("<I", data, off_idx)[0]
+                s_pos = pool_base + rel_off
+                if s_pos >= pos + chunk_size:
+                    continue
+                if is_utf8:
+                    # Skip u16 char len + u8 byte len (handling 1 or 2 bytes)
+                    if s_pos + 2 >= len(data):
+                        continue
+                    c_len = data[s_pos]
+                    s_pos += 2 if (c_len & 0x80) else 1
+                    if s_pos >= len(data):
+                        continue
+                    b_len = data[s_pos]
+                    if b_len & 0x80:
+                        b_len = ((b_len & 0x7F) << 8) | data[s_pos + 1]
+                        s_pos += 2
+                    else:
+                        s_pos += 1
+                    raw = data[s_pos:s_pos + b_len]
+                    strings.append(raw.decode("utf-8", errors="ignore"))
+                else:
+                    if s_pos + 2 > len(data):
+                        continue
+                    c_len = struct.unpack_from("<H", data, s_pos)[0]
+                    s_pos += 4 if (c_len & 0x8000) else 2
+                    raw = data[s_pos:s_pos + c_len * 2]
+                    strings.append(raw.decode("utf-16le", errors="ignore"))
+            break
+        pos += chunk_size
+    return [s for s in strings if s]
+
+
+def extract_icon_from_zip(zf: zipfile.ZipFile, out_path: Path) -> str:
+    CACHE_ICONS.mkdir(parents=True, exist_ok=True)
+    candidates = [
+        n for n in zf.namelist()
+        if n.lower().endswith(".png") and ("ic_launcher" in n.lower() or "icon" in n.lower())
+    ]
+    # Prefer largest resolution mipmap/drawable PNG
+    candidates.sort(key=lambda n: (
+        "xxxhdpi" in n, "xxhdpi" in n, "xhdpi" in n, "hdpi" in n, zf.getinfo(n).file_size
+    ), reverse=True)
+    if candidates:
+        try:
+            out_path.write_bytes(zf.read(candidates[0]))
+            return str(out_path)
+        except Exception:
+            pass
+    return ""
+
+
+def find_waydroid_bin() -> str:
+    for p in (shutil.which("waydroid"), "/usr/bin/waydroid", "/usr/local/bin/waydroid"):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def inspect_mobile_file(filepath: Path) -> dict:
+    ext = filepath.suffix.lower()
+    h = hashlib.sha256(str(filepath).encode()).hexdigest()[:12]
+    icon_out = CACHE_ICONS / f"{h}.png"
+    waydroid_bin = find_waydroid_bin()
+
+    meta = {
+        "ok": True,
+        "manager": "mam",
+        "path": str(filepath),
+        "name": filepath.name,
+        "appName": filepath.stem.replace("_", " ").replace("-", " ").title(),
+        "packageId": "",
+        "version": "",
+        "format": ext.lstrip(".").upper() or "APK",
+        "sizeBytes": filepath.stat().st_size if filepath.exists() else 0,
+        "iconPath": "",
+        "obbCount": 0,
+        "splitApks": 0,
+        "waydroidInstalled": bool(waydroid_bin),
+        "waydroidInitialized": (
+            Path("/var/lib/waydroid/waydroid.cfg").is_file()
+            and Path("/var/lib/waydroid/lxc/waydroid/config").is_file()
+        ),
+        "hasOfflineImages": Path("/usr/share/waydroid-extra/images/system.img").is_file() or Path("/var/lib/waydroid/images/system.img").is_file(),
+    }
+
+    if ext == ".obb":
+        m = re.match(r"^(?:main|patch)\.(\d+)\.([a-zA-Z0-9_.]+)\.obb$", filepath.name)
+        if m:
+            meta["version"] = m.group(1)
+            meta["packageId"] = m.group(2)
+            meta["appName"] = f"{m.group(2)} (OBB Data)"
+        meta["obbCount"] = 1
+        return meta
+
+    try:
+        with zipfile.ZipFile(filepath, "r") as zf:
+            names = zf.namelist()
+            if ext in (".xapk", ".apkm", ".apks"):
+                meta["splitApks"] = sum(1 for n in names if n.lower().endswith(".apk"))
+                meta["obbCount"] = sum(1 for n in names if n.lower().endswith(".obb"))
+                if "manifest.json" in names:
+                    mj = json.loads(zf.read("manifest.json").decode("utf-8", errors="ignore"))
+                    meta["appName"] = mj.get("name") or meta["appName"]
+                    meta["packageId"] = mj.get("package_name") or ""
+                    meta["version"] = mj.get("version_name") or str(mj.get("version_code") or "")
+                elif "info.json" in names:
+                    ij = json.loads(zf.read("info.json").decode("utf-8", errors="ignore"))
+                    meta["appName"] = ij.get("app_name") or meta["appName"]
+                    meta["packageId"] = ij.get("pname") or ""
+                    meta["version"] = ij.get("release_version") or ""
+                if "icon.png" in names:
+                    CACHE_ICONS.mkdir(parents=True, exist_ok=True)
+                    icon_out.write_bytes(zf.read("icon.png"))
+                    meta["iconPath"] = str(icon_out)
+                elif not meta["iconPath"]:
+                    # Try inside base/first apk
+                    inner_apks = sorted(n for n in names if n.lower().endswith(".apk"))
+                    if inner_apks:
+                        with zipfile.ZipFile(zf.open(inner_apks[0])) as inner:
+                            meta["iconPath"] = extract_icon_from_zip(inner, icon_out)
+            else:
+                meta["iconPath"] = extract_icon_from_zip(zf, icon_out)
+                if "AndroidManifest.xml" in names:
+                    pool = parse_axml_strings(zf.read("AndroidManifest.xml"))
+                    skip_prefixes = ("android.", "androidx.", "org.apache.", "com.google.android.gms.", "com.android.", "java.", "javax.", "kotlin.")
+                    pkg_candidates = [
+                        s for s in pool
+                        if re.match(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){1,6}$", s)
+                        and not s.lower().startswith(skip_prefixes)
+                        and not s.lower().endswith((".permission", ".provider", ".service", ".receiver", ".activity", ".action"))
+                    ]
+                    if pkg_candidates:
+                        meta["packageId"] = pkg_candidates[0]
+                    ver_candidates = [s for s in pool if re.match(r"^\d+(\.\d+){1,3}", s)]
+                    if ver_candidates:
+                        meta["version"] = ver_candidates[0]
+
+        # Optional high-accuracy override from aapt2 if installed
+        if shutil.which("aapt2") and ext == ".apk":
+            r = subprocess.run(["aapt2", "dump", "badging", str(filepath)], capture_output=True, text=True, timeout=6)
+            if r.returncode == 0:
+                m_pkg = re.search(r"package:\s+name='([^']+)'", r.stdout)
+                m_ver = re.search(r"versionName='([^']+)'", r.stdout)
+                m_lbl = re.search(r"application-label:'([^']+)'", r.stdout)
+                if m_pkg:
+                    meta["packageId"] = m_pkg.group(1)
+                if m_ver:
+                    meta["version"] = m_ver.group(1)
+                if m_lbl:
+                    meta["appName"] = m_lbl.group(1)
+    except Exception:
+        pass
+
+    if meta["iconPath"] and Path(meta["iconPath"]).is_file():
+        meta["iconUri"] = f"file://{meta['iconPath']}"
+    return meta
+
+
+def check_kernel_modules_mismatch() -> str:
+    try:
+        kver = os.uname().release
+        if not Path(f"/lib/modules/{kver}").is_dir():
+            return f"Reboot required after kernel update ({kver} modules missing) for Waydroid bridge networking"
+    except Exception:
+        pass
+    return ""
+
+
+def _session_env() -> dict[str, str]:
+    env = os.environ.copy()
+    rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    env["XDG_RUNTIME_DIR"] = rt
+    if not env.get("WAYLAND_DISPLAY"):
+        for sock in sorted(Path(rt).glob("wayland-[0-9]*")):
+            if not sock.name.endswith(".lock"):
+                env["WAYLAND_DISPLAY"] = sock.name
+                break
+    return env
+
+
+def _waydroid_running(waydroid_bin: str) -> tuple[bool, bool, str]:
+    """Return (session_running, container_running, raw_status)."""
+    try:
+        st = subprocess.run([waydroid_bin, "status"], capture_output=True, text=True, timeout=5)
+        out = st.stdout or ""
+        sess_ok = bool(re.search(r"Session:\s+RUNNING", out))
+        cont_ok = bool(re.search(r"Container:\s+RUNNING", out))
+        return sess_ok, cont_ok, out
+    except Exception as exc:
+        return False, False, str(exc)
+
+
+def _tail_waydroid_err(sess_log: Path) -> str:
+    for p in (sess_log, Path("/var/lib/waydroid/waydroid.log")):
+        try:
+            if p.is_file():
+                lines = [ln.strip() for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+                for ln in reversed(lines[-25:]):
+                    if any(k in ln for k in ("ERROR", "RuntimeError", "error", "failed", "No such file")):
+                        return ln[:180]
+                if lines:
+                    return lines[-1][:180]
+        except Exception:
+            pass
+    return ""
+
+
+def _repair_container(waydroid_bin: str, force_init: bool) -> tuple[bool, str]:
+    cmds = [
+        "mkdir -p /dev/binderfs",
+        "mountpoint -q /dev/binderfs || mount -t binder binder /dev/binderfs 2>/dev/null || true",
+    ]
+    if force_init:
+        cmds.append("systemctl stop waydroid-container 2>/dev/null || true")
+        cmds.append("rm -rf /var/lib/waydroid/config_session /var/lib/waydroid/lxc")
+        # Force official Waydroid GAPPS OTA endpoints so local VANILLA /usr/share/waydroid-extra/images never overrides GAPPS!
+        cmds.append(f"rm -f /var/lib/waydroid/waydroid.cfg && {waydroid_bin} init -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor -s GAPPS -f")
+    cmds.append("sed -i '/^lxc\\.hook\\.post-stop *= *\\/dev\\/null/d' /var/lib/waydroid/lxc/waydroid/config 2>/dev/null || true")
+    cmds.append("sed -i 's/^suspend_action *= *.*/suspend_action = stop/' /var/lib/waydroid/waydroid.cfg 2>/dev/null || true")
+    cmds.append("grep -q 'persist.waydroid.multi_windows' /var/lib/waydroid/waydroid.cfg 2>/dev/null || printf '\\npersist.waydroid.multi_windows = true\\n' >> /var/lib/waydroid/waydroid.cfg")
+    cmds.append("sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true")
+    live_wd = os.environ.get("WAYLAND_DISPLAY", "wayland-1")
+    cmds.append(f"if [ -f /var/lib/waydroid/waydroid.prop ]; then sed -i 's/^waydroid\\.wayland_display=.*/waydroid.wayland_display={live_wd}/' /var/lib/waydroid/waydroid.prop 2>/dev/null || true; fi")
+    cmds.append("systemctl enable --now waydroid-container")
+    if not force_init:
+        cmds.append("systemctl restart waydroid-container")
+    shell_cmd = " && ".join(cmds)
+    runner = ["pkexec", "sh", "-c", shell_cmd] if (os.geteuid() != 0 and shutil.which("pkexec")) else ["sh", "-c", shell_cmd]
+    res = subprocess.run(runner, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0:
+        return False, (res.stderr or res.stdout or "").strip()[:180] or "authentication cancelled"
+    return True, ""
+
+
+def ensure_waydroid_ready(stream: bool = True) -> bool:
+    waydroid_bin = find_waydroid_bin()
+    if not waydroid_bin:
+        if stream:
+            emit("error", 0, "Built-in Waydroid system package (/usr/bin/waydroid) is missing on this host. Ensure 'waydroid' and 'waydroid-image' system packages are installed.", done=True)
+        return False
+
+    needs_init = not (
+        Path("/var/lib/waydroid/waydroid.cfg").is_file()
+        and Path("/var/lib/waydroid/lxc/waydroid/config").is_file()
+    )
+    svc_active = subprocess.run(["systemctl", "is-active", "--quiet", "waydroid-container"]).returncode == 0
+
+    if not svc_active and not needs_init:
+        if subprocess.run(["systemctl", "start", "waydroid-container"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            svc_active = True
+
+    if needs_init or not svc_active:
+        if stream:
+            emit("waydroid", 14, "Initializing built-in Waydroid container…" if needs_init else "Starting Waydroid container service…")
+        ok, err = _repair_container(waydroid_bin, needs_init)
+        if not ok:
+            if stream:
+                emit("error", 16, f"Failed to initialize Waydroid container: {err}", done=True)
+            return False
+
+    sess_ok, cont_ok, _ = _waydroid_running(waydroid_bin)
+    sess_log = Path(f"/run/user/{os.getuid()}/anid/waydroid-session.log")
+    sess_log.parent.mkdir(parents=True, exist_ok=True)
+    env = _session_env()
+
+    if not (sess_ok and cont_ok):
+        if stream:
+            emit("waydroid", 24, "Starting Waydroid Android session…")
+        for attempt in range(2):
+            sess_log.write_text("", encoding="utf-8")
+            with sess_log.open("w", encoding="utf-8") as lf:
+                sess_proc = subprocess.Popen(
+                    [waydroid_bin, "session", "start"],
+                    stdout=lf,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    env=env,
+                    start_new_session=True,
+                )
+            for _ in range(30):
+                time.sleep(0.8)
+                sess_ok, cont_ok, _ = _waydroid_running(waydroid_bin)
+                if sess_ok and cont_ok:
+                    break
+                if sess_proc.poll() is not None:
+                    # Process exited early instead of running in background; stop waiting immediately.
+                    break
+            if sess_ok and cont_ok:
+                break
+            # Auto-recover once if container service was in a wedged error state or lxc config was corrupted.
+            if attempt == 0:
+                if stream:
+                    emit("waydroid", 22, "Recovering Waydroid container state and retrying session…")
+                subprocess.run([waydroid_bin, "session", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                re_init = not Path("/var/lib/waydroid/lxc/waydroid/config").is_file()
+                ok, err = _repair_container(waydroid_bin, re_init)
+                if not ok:
+                    if stream:
+                        emit("error", 28, f"Waydroid container recovery failed: {err}", done=True)
+                    return False
+        if not (sess_ok and cont_ok):
+            detail = _tail_waydroid_err(sess_log)
+            if stream:
+                emit("error", 28, f"Failed to start Waydroid Android session{(': ' + detail) if detail else ''}", done=True)
+            return False
+
+    # Wait briefly for Android PackageManager service before installing packages
+    if stream:
+        emit("waydroid", 30, "Waiting for Android package manager…")
+    for _ in range(20):
+        try:
+            r = subprocess.run([waydroid_bin, "app", "list"], capture_output=True, text=True, timeout=4)
+            if r.returncode == 0 and "WayDroid session is stopped" not in (r.stdout + r.stderr):
+                break
+        except Exception:
+            pass
+        time.sleep(0.75)
+
+    # Use single-window mode + explicit non-zero size to avoid:
+    #  1) Hyprland Wayland protocol disconnect: "Size was <= 0" in hwcomposer.waydroid.so
+    #  2) LineageOS 13 LaunchParamsUtil.getDefaultFreeformSize() divide-by-zero bootloop
+    subprocess.run([waydroid_bin, "prop", "set", "persist.waydroid.multi_windows", "false"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([waydroid_bin, "prop", "set", "persist.waydroid.width", "1280"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([waydroid_bin, "prop", "set", "persist.waydroid.height", "800"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def create_launcher_desktop(meta: dict) -> str:
+    APPS_DIR.mkdir(parents=True, exist_ok=True)
+    pkg = meta.get("packageId") or re.sub(r"[^a-zA-Z0-9_.]+", "", meta["name"])
+    title = meta.get("appName") or pkg
+    icon = meta.get("iconPath") or "applications-other"
+    desktop = APPS_DIR / f"waydroid.{pkg}.desktop"
+    desktop.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={title}\n"
+        f"Exec=anid-mam --launch {pkg}\n"
+        f"Icon={icon}\n"
+        "Categories=Network;Utility;\n"
+        f"Comment=Android App ({pkg}) via Waydroid\n"
+        "X-WayDroid-Package=" + pkg + "\n",
+        encoding="utf-8",
+    )
+    if shutil.which("qs"):
+        subprocess.run(["qs", "ipc", "call", "launcher", "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return str(desktop)
+
+
+def install_mobile_file(filepath: Path) -> int:
+    INSTALL_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    INSTALL_LOCK.write_text(str(os.getpid()))
+    try:
+        meta = inspect_mobile_file(filepath)
+        emit("inspect", 10, f"Verified {meta['appName']} ({meta['format']})")
+
+        if not ensure_waydroid_ready(stream=True):
+            return 1
+
+        waydroid_bin = find_waydroid_bin()
+        ext = filepath.suffix.lower()
+        if ext == ".obb":
+            emit("obb", 60, "Deploying OBB expansion file to Android storage…")
+            pkg = meta["packageId"] or "com.unknown.app"
+            dest_dir = WAYDROID_OBB_BASE / pkg
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(filepath, dest_dir / filepath.name)
+            emit("done", 100, f"OBB placed for {pkg}", done=True, extra={"packageId": pkg})
+            return 0
+
+        if ext in (".xapk", ".apkm", ".apks"):
+            with tempfile.TemporaryDirectory(prefix="anid-mam-") as td:
+                tdir = Path(td)
+                emit("extract", 35, f"Unpacking {meta['format']} bundle…")
+                with zipfile.ZipFile(filepath, "r") as zf:
+                    zf.extractall(tdir)
+
+                # Deploy any bundled OBB assets
+                obb_files = list(tdir.rglob("*.obb"))
+                if obb_files:
+                    emit("obb", 55, f"Copying {len(obb_files)} OBB expansion archive(s)…")
+                    for obb in obb_files:
+                        rel_parts = obb.relative_to(tdir).parts
+                        pkg = meta["packageId"] or (rel_parts[-2] if len(rel_parts) >= 2 else "com.unknown.app")
+                        dest_dir = WAYDROID_OBB_BASE / pkg
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(obb, dest_dir / obb.name)
+
+                apks = sorted(tdir.rglob("*.apk"))
+                if not apks:
+                    emit("error", 60, "No APK payloads found inside bundle", done=True)
+                    return 1
+
+                emit("install", 75, f"Installing {len(apks)} split APK component(s) atomically via Waydroid…")
+                ok_all = False
+                # Atomic Android PackageInstaller session via pm install-create/write/commit
+                if len(apks) > 1:
+                    stage_host = Path(os.path.expanduser("~/.local/share/waydroid/data/local/tmp/atrium-split"))
+                    try:
+                        stage_host.mkdir(parents=True, exist_ok=True)
+                        for old in stage_host.glob("*.apk"):
+                            old.unlink(missing_ok=True)
+                        total_sz = sum(a.stat().st_size for a in apks)
+                        r_create = subprocess.run(
+                            ["pkexec", waydroid_bin, "shell", "pm", "install-create", "-r", "-S", str(total_sz)],
+                            capture_output=True, text=True, timeout=30,
+                        )
+                        m_sid = re.search(r"\[(\d+)\]", r_create.stdout or "")
+                        if r_create.returncode == 0 and m_sid:
+                            sid = m_sid.group(1)
+                            wrote_all = True
+                            for idx, apk in enumerate(apks):
+                                dst = stage_host / f"split_{idx}.apk"
+                                shutil.copy2(apk, dst)
+                                sz = dst.stat().st_size
+                                rw = subprocess.run(
+                                    ["pkexec", waydroid_bin, "shell", "pm", "install-write", "-S", str(sz), sid, f"split_{idx}.apk", f"/data/local/tmp/atrium-split/split_{idx}.apk"],
+                                    capture_output=True, text=True, timeout=90,
+                                )
+                                if rw.returncode != 0:
+                                    wrote_all = False
+                                    break
+                            if wrote_all:
+                                rc = subprocess.run(
+                                    ["pkexec", waydroid_bin, "shell", "pm", "install-commit", sid],
+                                    capture_output=True, text=True, timeout=180,
+                                )
+                                ok_all = rc.returncode == 0 and "Success" in (rc.stdout or "")
+                            else:
+                                subprocess.run([waydroid_bin, "shell", "pm", "install-abandon", sid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    except Exception as exc:
+                        sys.stderr.write(f"[anid-mam] atomic split install fallback: {exc}\n")
+                if not ok_all:
+                    ok_all = True
+                    for apk in apks:
+                        r = subprocess.run([waydroid_bin, "app", "install", str(apk)], capture_output=True, text=True, timeout=180)
+                        if r.returncode != 0:
+                            ok_all = False
+                            sys.stderr.write(r.stderr)
+                if not ok_all:
+                    emit("error", 85, "Waydroid split APK install failed", done=True)
+                    return 1
+        else:
+            emit("install", 65, f"Installing {meta['appName']} into Waydroid…")
+            r = subprocess.run([waydroid_bin, "app", "install", str(filepath)], capture_output=True, text=True, timeout=180)
+            if r.returncode != 0:
+                emit("error", 75, f"Waydroid install error: {(r.stderr or r.stdout).strip()[:160]}", done=True)
+                return 1
+
+        emit("desktop", 92, "Registering app in AnidOS Launcher…")
+        desktop_path = create_launcher_desktop(meta)
+        emit("done", 100, f"{meta['appName']} installed & ready in Launcher!", done=True,
+             extra={"packageId": meta["packageId"], "desktop": desktop_path})
+        return 0
+    finally:
+        INSTALL_LOCK.unlink(missing_ok=True)
+
+
+def launch_package(pkg: str) -> int:
+    if not pkg:
+        print(json.dumps({"ok": False, "error": "Missing Android package name"}))
+        return 1
+    if not ensure_waydroid_ready(stream=False):
+        print(json.dumps({"ok": False, "error": "Waydroid container/session failed to start"}))
+        return 1
+    wd = find_waydroid_bin()
+    env = os.environ.copy()
+    if "WAYLAND_DISPLAY" not in env:
+        env["WAYLAND_DISPLAY"] = "wayland-1"
+    try:
+        res = subprocess.run([wd, "app", "launch", pkg], capture_output=True, text=True, timeout=20, env=env)
+    except subprocess.TimeoutExpired:
+        # Retry with full-ui fallback so the window surfaces even if Android WM was waking up
+        subprocess.Popen([wd, "show-full-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=env)
+        print(json.dumps({"ok": True, "package": pkg, "fallback": "show-full-ui"}))
+        return 0
+    err = (res.stderr or res.stdout or "").strip()
+    if res.returncode != 0 or "error" in err.lower() or "failed" in err.lower():
+        print(json.dumps({"ok": False, "error": err[:220] or f"waydroid app launch failed (exit {res.returncode})"}))
+        return 1
+    # Verify session is still running after launch
+    st = subprocess.run([wd, "status"], capture_output=True, text=True, timeout=5)
+    if "RUNNING" not in (st.stdout or ""):
+        print(json.dumps({"ok": False, "error": "Waydroid session stopped unexpectedly during launch"}))
+        return 1
+    print(json.dumps({"ok": True, "package": pkg}))
+    return 0
+
+
+def certify_play_store() -> int:
+    """Read GSF android_id, copy to clipboard, and open Google Play Protect registration page."""
+    if not ensure_waydroid_ready(stream=False):
+        print(json.dumps({"ok": False, "error": "Start Waydroid first to read your GSF Android ID"}))
+        return 1
+    cmd = ["pkexec", find_waydroid_bin(), "shell", "sqlite3",
+           "/data/data/com.google.android.gsf/databases/gservices.db",
+           "select value from main where name = 'android_id';"]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    android_id = (res.stdout or "").strip().splitlines()[-1].strip() if (res.stdout or "").strip() else ""
+    url = "https://www.google.com/android/uncertified"
+    if android_id and shutil.which("wl-copy"):
+        subprocess.run(["wl-copy", android_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(json.dumps({"ok": bool(android_id), "androidId": android_id, "url": url}))
+    return 0 if android_id else 1
+
+
+def reclaim_memory() -> int:
+    waydroid_bin = find_waydroid_bin()
+    if waydroid_bin:
+        subprocess.run([waydroid_bin, "session", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="anid-mam", description="AnidOS Mobile App Manager")
+    parser.add_argument("file", nargs="?", help="Android package (.apk, .xapk, .apkm, .apks, .obb)")
+    parser.add_argument("--inspect", action="store_true")
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--launch", metavar="PKG")
+    parser.add_argument("--certify-play", action="store_true")
+    parser.add_argument("--reclaim-memory", action="store_true")
+    args = parser.parse_args()
+
+    if args.certify_play:
+        sys.exit(certify_play_store())
+
+    if args.reclaim_memory:
+        sys.exit(reclaim_memory())
+
+    if args.launch:
+        sys.exit(launch_package(args.launch))
+
+    if not args.file:
+        parser.print_help()
+        sys.exit(1)
+
+    filepath = Path(args.file).expanduser().resolve()
+    if not filepath.is_file():
+        print(json.dumps({"ok": False, "error": f"File not found: {filepath}"}), file=sys.stderr)
+        sys.exit(1)
+
+    if args.inspect:
+        print(json.dumps(inspect_mobile_file(filepath)))
+        return
+
+    if args.install:
+        sys.exit(install_mobile_file(filepath))
+
+    # Default: open compact AnidOS MAM floating card in Quickshell
+    if shutil.which("qs"):
+        res = subprocess.run(["qs", "ipc", "call", "runner", "open", "mam", str(filepath)], capture_output=True, text=True)
+        if res.returncode == 0:
+            return
+    sys.exit(install_mobile_file(filepath))
+
+
+if __name__ == "__main__":
+    main()

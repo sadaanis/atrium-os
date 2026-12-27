@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${HERMES_HOME:-$HOME/.hermes}/hermes-agent/.hermes/bin/hermes-acp" "$@"

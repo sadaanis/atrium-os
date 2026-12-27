@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""AnidOS Stealth VPN Subscription & Config Synchronizer (anid-sub-sync).
+
+Parses VLESS-REALITY, Hysteria 2, TUIC v5, Trojan, and WireGuard subscription
+URLs and generates unified sing-box configurations for DPI-bypass routing.
+"""
+
+import base64
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+
+DEFAULT_OUT = os.path.expanduser("~/.local/share/anid/vpn/config.json")
+
+
+def parse_vless(url):
+    parsed = urllib.parse.urlparse(url)
+    uuid = parsed.username
+    server = parsed.hostname
+    port = parsed.port or 443
+    params = urllib.parse.parse_qs(parsed.query)
+
+    tag = urllib.parse.unquote(parsed.fragment) or f"VLESS-{server}"
+    security = params.get("security", ["tls"])[0]
+    pbk = params.get("pbk", [""])[0]
+    sni = params.get("sni", [server])[0]
+    sid = params.get("sid", [""])[0]
+    fp = params.get("fp", ["chrome"])[0]
+
+    outbound = {
+        "type": "vless",
+        "tag": tag,
+        "server": server,
+        "server_port": port,
+        "uuid": uuid,
+        "flow": params.get("flow", [""])[0],
+        "tls": {
+            "enabled": True,
+            "server_name": sni,
+            "utls": {"enabled": True, "fingerprint": fp}
+        }
+    }
+
+    if security == "reality" and pbk:
+        outbound["tls"]["reality"] = {
+            "enabled": True,
+            "public_key": pbk,
+            "short_id": sid
+        }
+
+    return outbound
+
+
+def parse_hysteria2(url):
+    parsed = urllib.parse.urlparse(url)
+    password = parsed.username or parsed.password
+    server = parsed.hostname
+    port = parsed.port or 443
+    params = urllib.parse.parse_qs(parsed.query)
+    tag = urllib.parse.unquote(parsed.fragment) or f"Hy2-{server}"
+    sni = params.get("sni", [server])[0]
+
+    return {
+        "type": "hysteria2",
+        "tag": tag,
+        "server": server,
+        "server_port": port,
+        "password": password,
+        "tls": {
+            "enabled": True,
+            "server_name": sni,
+            "insecure": False
+        }
+    }
+
+
+def parse_link(link):
+    link = link.strip()
+    if link.startswith("vless://"):
+        return parse_vless(link)
+    elif link.startswith("hysteria2://") or link.startswith("hy2://"):
+        return parse_hysteria2(link)
+    return None
+
+
+def generate_singbox_config(outbounds):
+    tor_snowflake = {
+        "type": "tor",
+        "tag": "tor-snowflake",
+        "executable_path": "/usr/bin/tor",
+        "extra_args": ["UseBridges", "1", "ClientTransportPlugin", "snowflake exec /usr/bin/snowflake-client"]
+    }
+
+    base_config = {
+        "log": {"level": "info"},
+        "dns": {
+            "servers": [
+                {"tag": "dns-remote", "address": "tls://1.1.1.1", "detour": "proxy"},
+                {"tag": "dns-direct", "address": "local", "detour": "direct"}
+            ]
+        },
+        "inbounds": [
+            {
+                "type": "tun",
+                "tag": "tun-in",
+                "interface_name": "anid-tun0",
+                "inet4_address": "172.19.0.1/30",
+                "auto_route": True,
+                "strict_route": True,
+                "stack": "system",
+                "sniff": True
+            }
+        ],
+        "outbounds": [
+            {
+                "type": "selector",
+                "tag": "proxy",
+                "outbounds": [o["tag"] for o in outbounds] + ["tor-snowflake", "direct"],
+                "default": outbounds[0]["tag"] if outbounds else "direct"
+            }
+        ] + outbounds + [
+            tor_snowflake,
+            {"type": "direct", "tag": "direct"}
+        ],
+        "route": {
+            "rules": [
+                {"action": "sniff"},
+                {"protocol": "dns", "action": "hijack-dns"},
+                {"ip_is_private": True, "outbound": "direct"}
+            ],
+            "auto_detect_interface": True
+        }
+    }
+    return base_config
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: anid-sub-sync <url-or-sub-link> [output-path]")
+        sys.exit(1)
+
+    target = sys.argv[1]
+    out_file = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_OUT
+
+    content = ""
+    if target.startswith(("http://", "https://")):
+        req = urllib.request.Request(target, headers={"User-Agent": "AtriumOS-Sub-Sync/0.1"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            # Might be base64 encoded
+            try:
+                content = base64.b64decode(raw).decode("utf-8", errors="replace")
+            except Exception:
+                content = raw
+    elif os.path.isfile(target):
+        with open(target, "r", encoding="utf-8") as f:
+            content = f.read()
+    else:
+        content = target
+
+    outbounds = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parsed = parse_link(line)
+        if parsed:
+            outbounds.append(parsed)
+
+    if not outbounds:
+        print("No valid stealth VPN nodes found in subscription.", file=sys.stderr)
+        sys.exit(1)
+
+    cfg = generate_singbox_config(outbounds)
+    os.makedirs(os.path.dirname(out_file), exist_ok=True)
+    with open(out_file, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+    print(f"✓ Synchronized {len(outbounds)} nodes to {out_file}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,37 @@
+[
+  {
+    "id": "01_welcome",
+    "title": "Welcome to AnidOS",
+    "script": "Welcome to AnidOS! Your Wi-Fi is already connected from setup. At the top is the Dynamic Island, housing your glass dock, media, and quick controls. Press Super plus Space to launch apps, or Super plus G for Game Mode.",
+    "audio": "/usr/share/anid/walkthrough/audio/01_welcome.ogg",
+    "video": "/usr/share/anid/walkthrough/video/01_welcome.mp4"
+  },
+  {
+    "id": "02_customize",
+    "title": "Make It Yours",
+    "script": "AnidOS adapts instantly to your style. Try switching between AnidOS Signature, macOS, Windows eleven, or Omarchy right here, and customize glass or solid surfaces anytime in Settings.",
+    "audio": "/usr/share/anid/walkthrough/audio/02_customize.ogg",
+    "video": "/usr/share/anid/walkthrough/video/02_customize.mp4"
+  },
+  {
+    "id": "03_linux_easy",
+    "title": "Linux Made Effortless",
+    "script": "New to Linux? You are in safe hands. Use the AnidOS Store for one-click apps, or App Manager for Linux, Windows, and Android apps. Btrfs snapshots protect every update, and tapping F6 at boot opens Limine recovery.",
+    "audio": "/usr/share/anid/walkthrough/audio/03_linux_easy.ogg",
+    "video": "/usr/share/anid/walkthrough/video/03_linux_easy.mp4"
+  },
+  {
+    "id": "04_ai_setup",
+    "title": "Meet Anid AI & HeyClicky",
+    "script": "Hold Super plus Z or the Copilot key to talk to Anid anytime. Anid sees your screen and guides you with smooth drawings. Pick Local Offline for one hundred percent private models, or Free Cloud API for instant setup.",
+    "audio": "/usr/share/anid/walkthrough/audio/04_ai_setup.ogg",
+    "video": "/usr/share/anid/walkthrough/video/04_ai_setup.mp4"
+  },
+  {
+    "id": "05_ready",
+    "title": "You Are All Set",
+    "script": "You are all set! Enjoy the speed, silence, and elegance of AnidOS. Click Finish to dive into your new desktop.",
+    "audio": "/usr/share/anid/walkthrough/audio/05_ready.ogg",
+    "video": "/usr/share/anid/walkthrough/video/05_ready.mp4"
+  }
+]

@@ -1,0 +1,15 @@
+#!/usr/bin/ash
+# Atrium OS initramfs F6 Limine reveal listener
+
+run_hook() {
+    if [ -x /usr/lib/anid/anid-f6-boot ]; then
+        /usr/lib/anid/anid-f6-boot --daemon --pidfile /run/anid-f6-initrd.pid >/dev/null 2>&1 &
+    fi
+}
+
+run_cleanuphook() {
+    if [ -f /run/anid-f6-initrd.pid ]; then
+        kill "$(cat /run/anid-f6-initrd.pid 2>/dev/null)" 2>/dev/null || true
+        rm -f /run/anid-f6-initrd.pid
+    fi
+}

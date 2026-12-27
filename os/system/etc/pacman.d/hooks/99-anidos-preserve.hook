@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Preserving Atrium OS branding, boot, greeter, and app customizations...
+When = PostTransaction
+Exec = /usr/lib/anid/anid-preserve-customizations

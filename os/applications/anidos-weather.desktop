@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Weather
+GenericName=Shader Weather & Forecast
+Comment=Live GLSL shader-based weather and 7-day atmospheric forecast synced with the Island
+Exec=anidos-app weather
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-weather.png
+Terminal=false
+Categories=Utility;
+StartupWMClass=org.quickshell
+Keywords=Weather;Forecast;Temperature;Rain;Sun;Shader;Atrium OS;

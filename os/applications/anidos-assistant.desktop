@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Atrium AI
+GenericName=Atrium Offline OS AI
+Comment=Atrium AI local OS assistant: Ternary Bonsai 2 4B MTP, Nanbeige4.3-3B, Moonshine ASR, ZONOS3-Mini & Kokoro TTS
+Exec=anidos-app assistant
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-assistant.png
+Terminal=false
+Categories=Utility;ArtificialIntelligence;
+Keywords=Atrium;AI;Assistant;LLM;Bonsai;Nanbeige;Moonshine;ZONOS3;Kokoro;Voice;Chat;
+StartupNotify=false

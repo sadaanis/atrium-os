@@ -1,0 +1,766 @@
+#!/usr/bin/env python3
+"""Atrium OS — Tiny11 Seamless VM Runner (QEMU/KVM + swtpm + virtiofsd + wlfreerdp RemoteApp + QMP Snapshot).
+
+Runs Windows apps natively inside a lightweight Tiny11 VM and displays them
+directly on the user's Hyprland desktop via wlfreerdp RemoteApp (with automatic
+SPICE fallback when RDP is not yet enabled inside the guest).
+"""
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+VM_DIR = HOME / ".local/share/atrium/tiny11-vm"
+DISK_IMG = VM_DIR / "tiny11.qcow2"
+OVMF_VARS = VM_DIR / "OVMF_VARS.fd"
+TPM_DIR = VM_DIR / "tpm"
+SHARED_DIR = VM_DIR / "shared"
+QMP_SOCK = VM_DIR / "qmp.sock"
+VFS_SOCK = VM_DIR / "virtiofs.sock"
+PID_FILE = VM_DIR / "qemu.pid"
+META_FILE = VM_DIR / "meta.json"
+RDP_PORT = 13389
+SPICE_PORT = 15930
+SNAP_TAG = "atrium-ready"
+
+
+def emit(stage: str, percent: int, message: str, done: bool = False, extra: dict | None = None) -> None:
+    payload = {"stage": stage, "percent": percent, "message": message, "done": done}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload), flush=True)
+
+
+def load_meta() -> dict:
+    if META_FILE.is_file():
+        try:
+            return json.loads(META_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"user": "Atrium", "password": "", "snapshotReady": False, "isoPath": ""}
+
+
+def save_meta(m: dict) -> None:
+    VM_DIR.mkdir(parents=True, exist_ok=True)
+    META_FILE.write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
+
+
+def is_pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def vm_pid() -> int:
+    if PID_FILE.is_file():
+        try:
+            p = int(PID_FILE.read_text().strip())
+            if is_pid_alive(p):
+                return p
+        except Exception:
+            pass
+    return 0
+
+
+def find_ovmf() -> tuple[str, str]:
+    candidates = [
+        ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
+        ("/usr/share/edk2/x64/OVMF_CODE.fd", "/usr/share/edk2/x64/OVMF_VARS.fd"),
+        ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+    ]
+    for code, vars_f in candidates:
+        if os.path.isfile(code) and os.path.isfile(vars_f):
+            return code, vars_f
+    return "", ""
+
+
+def scan_win_isos() -> list[dict]:
+    roots = [HOME / "Downloads", HOME / "ISOs", HOME / "Desktop", HOME]
+    seen = set()
+    out = []
+    for r in roots:
+        if not r.is_dir():
+            continue
+        for p in r.glob("*.iso"):
+            rp = str(p.resolve())
+            if rp in seen:
+                continue
+            seen.add(rp)
+            low = p.name.lower()
+            if any(k in low for k in ("tiny11", "tiny10", "win11", "win10", "windows")):
+                try:
+                    out.append({"name": p.name, "path": rp, "size": p.stat().st_size})
+                except OSError:
+                    pass
+    return out
+
+
+def qmp_cmd(execute: str, arguments: dict | None = None, timeout: float = 10.0) -> dict | None:
+    if not QMP_SOCK.exists():
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(QMP_SOCK))
+            s.recv(4096)  # greeting
+            s.sendall(b'{"execute":"qmp_capabilities"}\n')
+            s.recv(4096)
+            req = {"execute": execute}
+            if arguments:
+                req["arguments"] = arguments
+            s.sendall((json.dumps(req) + "\n").encode())
+            data = s.recv(8192).decode("utf-8", errors="ignore")
+            return json.loads(data.splitlines()[-1]) if data.strip() else {}
+    except Exception:
+        return None
+
+
+def has_snapshot() -> bool:
+    if not DISK_IMG.is_file() or not shutil.which("qemu-img"):
+        return False
+    r = subprocess.run(["qemu-img", "snapshot", "-l", str(DISK_IMG)], capture_output=True, text=True)
+    return SNAP_TAG in (r.stdout or "")
+
+
+def port_open(port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_remoteapp_helper() -> None:
+    """Drop a 1-click Windows helper script into shared/ to enable RDP & Seamless RemoteApp."""
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    bat = SHARED_DIR / "Enable-Atrium-RemoteApp.bat"
+    if not bat.is_file():
+        bat.write_text(
+            "@echo off\r\n"
+            "echo Enabling Windows Remote Desktop & Atrium Seamless RemoteApp...\r\n"
+            "reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\" /v fDenyTSConnections /t REG_DWORD /d 0 /f\r\n"
+            "reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v fAllowUnlistedRemotePrograms /t REG_DWORD /d 1 /f\r\n"
+            "reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp\" /v UserAuthentication /t REG_DWORD /d 0 /f\r\n"
+            "netsh advfirewall firewall set rule group=\"remote desktop\" new enable=Yes\r\n"
+            "echo Done! You can now click 'Save Snapshot' in Atrium OS for 2-second seamless app launch.\r\n"
+            "pause\r\n",
+            encoding="utf-8",
+        )
+
+
+def start_support_daemons() -> tuple[str, str]:
+    VM_DIR.mkdir(parents=True, exist_ok=True)
+    TPM_DIR.mkdir(parents=True, exist_ok=True)
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_remoteapp_helper()
+
+    tpm_sock = str(TPM_DIR / "swtpm.sock")
+    if shutil.which("swtpm"):
+        try:
+            Path(tpm_sock).unlink(missing_ok=True)
+            subprocess.Popen(
+                ["swtpm", "socket", "--tpmstate", f"dir={TPM_DIR}", "--ctrl", f"type=unixio,path={tpm_sock}", "--tpm2", "--daemon"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            for _ in range(20):
+                if os.path.exists(tpm_sock):
+                    break
+                time.sleep(0.05)
+        except Exception:
+            tpm_sock = ""
+    else:
+        tpm_sock = ""
+
+    vfs_bin = "/usr/lib/virtiofsd" if os.path.isfile("/usr/lib/virtiofsd") else (shutil.which("virtiofsd") or "")
+    vfs_sock = str(VFS_SOCK)
+    if vfs_bin:
+        try:
+            VFS_SOCK.unlink(missing_ok=True)
+            subprocess.Popen(
+                [vfs_bin, f"--socket-path={vfs_sock}", f"--shared-dir={HOME}", "--cache=auto"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            for _ in range(25):
+                if VFS_SOCK.exists():
+                    break
+                time.sleep(0.05)
+        except Exception:
+            vfs_sock = ""
+    else:
+        vfs_sock = ""
+
+    return tpm_sock, vfs_sock
+
+
+def probe_gpu_tier() -> dict:
+    """Smart 3-Tier GPU Auto-Detect for Experimental Headless Tiny11 Core GPU VM."""
+    gpus = []
+    iommu = Path("/sys/kernel/iommu_groups").is_dir() and any(Path("/sys/kernel/iommu_groups").iterdir()) if Path("/sys/kernel/iommu_groups").is_dir() else False
+    try:
+        out = subprocess.check_output(["lspci", "-nn"], text=True, timeout=3, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            if any(k in line for k in ("VGA compatible controller", "3D controller", "Display controller")):
+                gpus.append(line.strip())
+    except Exception:
+        pass
+
+    sriov_capable = False
+    sriov_active = 0
+    sriov_driver = ""
+    for dev in Path("/sys/bus/pci/devices").glob("0000:*"):
+        cls = (dev / "class").read_text().strip() if (dev / "class").is_file() else ""
+        if not cls.startswith("0x03"):
+            continue
+        drv_link = dev / "driver"
+        drv = drv_link.resolve().name if drv_link.exists() else ""
+        totalvfs = dev / "sriov_totalvfs"
+        numvfs = dev / "sriov_numvfs"
+        if totalvfs.is_file():
+            try:
+                if int(totalvfs.read_text().strip()) > 0:
+                    sriov_capable = True
+                    sriov_driver = drv
+            except Exception:
+                pass
+        if numvfs.is_file():
+            try:
+                sriov_active = max(sriov_active, int(numvfs.read_text().strip()))
+            except Exception:
+                pass
+        # Intel Lunar Lake / Alder / Meteor / Raptor `xe` or `i915` iGPU supports SR-IOV configuration
+        if drv in ("xe", "i915") and not sriov_capable:
+            sriov_capable = True
+            sriov_driver = drv
+
+    virtio_iso = VM_DIR / "virtio-win.iso"
+    has_dgpu = len(gpus) >= 2
+    if has_dgpu and iommu:
+        tier = 1
+        label = "Tier 1 · Dual-GPU VFIO Passthrough"
+        recommended = "vfio-dgpu"
+    elif sriov_capable and iommu:
+        tier = 2
+        label = f"Tier 2 · Intel/AMD SR-IOV VF ({sriov_driver or 'xe'})" + (" [ACTIVE]" if sriov_active > 0 else " [Ready to Enable]")
+        recommended = "sriov-vf" if sriov_active > 0 else "headless-kvm-remoteapp"
+    else:
+        tier = 3
+        label = "Tier 3 · Headless KVM + RemoteApp"
+        recommended = "headless-kvm-remoteapp"
+
+    return {
+        "ok": True,
+        "experimental": True,
+        "tier": tier,
+        "label": label,
+        "gpus": gpus,
+        "iommu": iommu,
+        "sriovCapable": sriov_capable,
+        "sriovActiveVfs": sriov_active,
+        "sriovDriver": sriov_driver,
+        "virtioIsoPresent": virtio_iso.is_file(),
+        "virtioIsoPath": str(virtio_iso),
+        "recommendedMode": recommended,
+    }
+
+
+def ensure_virtio_win_iso() -> str:
+    iso = VM_DIR / "virtio-win.iso"
+    # Verify complete ISO (stable virtio-win ISO is ~800+ MB; avoid keeping truncated downloads)
+    if iso.is_file() and iso.stat().st_size >= 700 * 1024 * 1024:
+        return str(iso)
+    VM_DIR.mkdir(parents=True, exist_ok=True)
+    url = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+    emit("virtio", 12, "Downloading VirtIO Windows drivers ISO (cached once)…")
+    r = subprocess.run(
+        ["curl", "-fSL", "--retry", "3", "--connect-timeout", "20", "-C", "-", "-o", str(iso), url],
+        capture_output=True, text=True,
+    )
+    if r.returncode == 0 and iso.is_file() and iso.stat().st_size >= 700 * 1024 * 1024:
+        return str(iso)
+    return ""
+
+
+def boot_qemu(iso_path: str = "", load_snap: bool = False, headless: bool = False) -> tuple[bool, str]:
+    if not shutil.which("qemu-system-x86_64"):
+        return False, "qemu-system-x86_64 is not installed"
+    code_fd, vars_tmpl = find_ovmf()
+    if not OVMF_VARS.is_file() and vars_tmpl:
+        shutil.copy2(vars_tmpl, OVMF_VARS)
+
+    QMP_SOCK.unlink(missing_ok=True)
+    tpm_sock, vfs_sock = start_support_daemons()
+
+    host_cpus = os.cpu_count() or 4
+    cores = str(max(2, min(4, host_cpus // 2)))
+    ram_mb = "4096"
+
+    venus_ok = Path("/dev/dri/renderD128").exists() and os.path.isfile("/usr/lib/libvirglrenderer.so")
+    spice_sock = VM_DIR / "spice.sock"
+    if headless and venus_ok:
+        gpu_args = ["-device", "virtio-vga-gl,blob=on,hostmem=2G,venus=on", "-display", "egl-headless,gl=on"]
+    elif headless:
+        gpu_args = ["-device", "virtio-vga", "-display", "none"]
+    elif venus_ok:
+        # Local UNIX SPICE with gl=on works cleanly with QEMU 11.1.4 + VirtIO-GPU Venus
+        # (TCP SPICE + gl=on fails with unsupported gstreamer video encoder).
+        spice_sock.unlink(missing_ok=True)
+        gpu_args = ["-device", "virtio-vga-gl,blob=on,hostmem=2G,venus=on", "-spice", f"unix=on,addr={spice_sock},disable-ticketing=on,gl=on"]
+    else:
+        gpu_args = ["-device", "qxl-vga", "-spice", f"port={SPICE_PORT},addr=127.0.0.1,disable-ticketing=on"]
+
+    cmd = [
+        "qemu-system-x86_64",
+        "-name", "Atrium-Tiny11",
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-cpu", "host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time",
+        "-smp", f"{cores},sockets=1,cores={cores},threads=1",
+        "-m", ram_mb,
+        "-object", f"memory-backend-memfd,id=mem,size={ram_mb}M,share=on",
+        "-numa", "node,memdev=mem",
+        "-drive", f"file={DISK_IMG},if=virtio,format=qcow2,cache=writeback,discard=unmap",
+        *gpu_args,
+        "-device", "virtio-serial-pci",
+        "-chardev", "spicevmc,id=vdagent,name=vdagent",
+        "-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0",
+        "-device", "qemu-xhci,id=usb",
+        "-device", "usb-tablet",
+        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{RDP_PORT}-:3389",
+        "-device", "virtio-net-pci,netdev=net0",
+        "-audiodev", "pa,id=snd0",
+        "-device", "ich9-intel-hda",
+        "-device", "hda-duplex,audiodev=snd0",
+        "-qmp", f"unix:{QMP_SOCK},server,nowait",
+        "-pidfile", str(PID_FILE),
+        "-daemonize",
+    ]
+
+    if code_fd and OVMF_VARS.is_file():
+        cmd += [
+            "-drive", f"if=pflash,format=raw,readonly=on,file={code_fd}",
+            "-drive", f"if=pflash,format=raw,file={OVMF_VARS}",
+        ]
+    if tpm_sock and os.path.exists(tpm_sock):
+        cmd += [
+            "-chardev", f"socket,id=chrtpm,path={tpm_sock}",
+            "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+            "-device", "tpm-tis,tpmdev=tpm0",
+        ]
+    if vfs_sock and os.path.exists(vfs_sock):
+        cmd += [
+            "-chardev", f"socket,id=charvfs,path={vfs_sock}",
+            "-device", "vhost-user-fs-pci,queue-size=1024,chardev=charvfs,tag=atrium_home",
+        ]
+    if iso_path and os.path.isfile(iso_path):
+        cmd += ["-cdrom", iso_path, "-boot", "order=dc"]
+    virtio_iso = VM_DIR / "virtio-win.iso"
+    if virtio_iso.is_file() and iso_path:
+        cmd += ["-drive", f"file={virtio_iso},media=cdrom,readonly=on"]
+    if load_snap and has_snapshot():
+        cmd += ["-loadvm", SNAP_TAG]
+
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        # Clean fallback chain: Venus virtio-vga-gl -> virtio-vga -> qxl-vga
+        cmd_fb = [
+            ("virtio-vga" if c.startswith("virtio-vga-gl") else ("none" if c == "egl-headless,gl=on" else c.replace(",gl=on", "")))
+            for c in cmd
+        ]
+        res2 = subprocess.run(cmd_fb, capture_output=True, text=True)
+        if res2.returncode != 0:
+            cmd_fb2 = ["qxl-vga" if c == "virtio-vga" else c for c in cmd_fb]
+            res3 = subprocess.run(cmd_fb2, capture_output=True, text=True)
+            if res3.returncode != 0:
+                return False, (res3.stderr or res2.stderr or res.stderr or "QEMU launch failed").strip()[:220]
+    return True, ""
+
+
+def _venus_supported() -> bool:
+    if not Path("/dev/dri/renderD128").exists():
+        return False
+    lib = Path("/usr/lib/libvirglrenderer.so")
+    if not lib.is_file():
+        return False
+    try:
+        return b"VK_MESA_venus_protocol" in lib.read_bytes()
+    except Exception:
+        return False
+
+
+def cmd_status() -> int:
+    meta = load_meta()
+    running = vm_pid() > 0
+    snap = has_snapshot()
+    ready = DISK_IMG.is_file() and DISK_IMG.stat().st_size > (2 * 1024 * 1024 * 1024)
+    assets_dir = VM_DIR / "assets"
+    print(json.dumps({
+        "ok": True,
+        "ready": ready,
+        "diskExists": DISK_IMG.is_file(),
+        "running": running,
+        "snapshotReady": snap,
+        "rdpPort": RDP_PORT,
+        "spicePort": SPICE_PORT,
+        "diskPath": str(DISK_IMG),
+        "isoCandidates": scan_win_isos(),
+        "qemuAvailable": bool(shutil.which("qemu-system-x86_64")),
+        "freerdpAvailable": bool(shutil.which("wlfreerdp3") or shutil.which("sdl-freerdp3") or shutil.which("wlfreerdp") or shutil.which("xfreerdp3") or shutil.which("xfreerdp")),
+        "venusSupported": _venus_supported(),
+        "virtioWinCached": (VM_DIR / "virtio-win.iso").is_file(),
+        "viogpu3dCached": (assets_dir / "viogpu3d-latest.zip").is_file(),
+        "user": meta.get("user", "Atrium"),
+        "gpuTier": probe_gpu_tier(),
+    }))
+    return 0
+
+
+def cmd_fetch_assets() -> int:
+    """Download/cache virtio-win.iso, latest viogpu3d WDDM + Venus ICD zip, and write unattended guest helper."""
+    assets_dir = VM_DIR / "assets"
+    VM_DIR.mkdir(parents=True, exist_ok=True)
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    # 1. Generate 1-click guest installer script for VirtIO-GPU Venus + RemoteApp
+    bat_path = assets_dir / "Install-Atrium-VirtIO-Venus.bat"
+    bat_path.write_text(
+        "@echo off\r\n"
+        "echo === Atrium OS Tiny11 VirtIO-GPU Venus ^& RemoteApp Setup ===\r\n"
+        "bcdedit /set testsigning on\r\n"
+        "reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Terminal Server\\TSAppAllowList\" /v fDisabledAllowList /t REG_DWORD /d 1 /f\r\n"
+        "reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\" /v fDenyTSConnections /t REG_DWORD /d 0 /f\r\n"
+        "netsh advfirewall firewall set rule group=\"remote desktop\" new enable=Yes\r\n"
+        "echo Install viogpu3d.sys + vulkan_virtio.dll from Z:\\.local\\share\\atrium\\tiny11-vm\\assets\\ and reboot once.\r\n"
+        "pause\r\n",
+        encoding="utf-8",
+    )
+    emit("virtio-win", 20, "Fetching Fedora virtio-win.iso (resumable)…")
+    v_iso = VM_DIR / "virtio-win.iso"
+    if not v_iso.is_file() or v_iso.stat().st_size < 10_000_000:
+        subprocess.run(
+            ["curl", "-fL", "-C", "-", "--connect-timeout", "20", "-o", str(v_iso),
+             "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso"],
+            check=False,
+        )
+    emit("viogpu3d", 65, "Checking latest viogpu3d WDDM + Venus Vulkan ICD release…")
+    import urllib.request
+    vgpu_zip = assets_dir / "viogpu3d-latest.zip"
+    fetched_url = ""
+    for repo in ("fastchain/vgpu3d", "utmapp/viogpu-wddm"):
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest", headers={"User-Agent": "AtriumOS-VM/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                rel = json.loads(resp.read().decode("utf-8"))
+            for a in rel.get("assets", []):
+                name = a.get("name", "").lower()
+                if name.endswith(".zip"):
+                    fetched_url = a.get("browser_download_url", "")
+                    break
+            if fetched_url:
+                break
+        except Exception:
+            continue
+    if fetched_url and (not vgpu_zip.is_file() or vgpu_zip.stat().st_size < 100_000):
+        subprocess.run(["curl", "-fL", "-C", "-", "--connect-timeout", "20", "-o", str(vgpu_zip), fetched_url], check=False)
+    emit("done", 100, "VirtIO-GPU Venus assets ready. Select your Tiny11 ISO to finish setup.", done=True, extra={
+        "virtioWinCached": v_iso.is_file(),
+        "viogpu3dCached": vgpu_zip.is_file(),
+        "venusSupported": _venus_supported(),
+        "helperScript": str(bat_path),
+    })
+    return 0
+
+
+def cmd_setup(iso_path: str) -> int:
+    iso = Path(iso_path).expanduser().resolve()
+    if not iso.is_file():
+        emit("error", 0, f"Tiny11 ISO not found: {iso}", done=True)
+        return 1
+    VM_DIR.mkdir(parents=True, exist_ok=True)
+    if not DISK_IMG.is_file():
+        emit("disk", 20, "Creating 40 GB sparse Tiny11 QCOW2 disk…")
+        r = subprocess.run(["qemu-img", "create", "-f", "qcow2", str(DISK_IMG), "40G"], capture_output=True, text=True)
+        if r.returncode != 0:
+            emit("error", 20, f"Failed to create VM disk: {r.stderr.strip()[:160]}", done=True)
+            return 1
+    meta = load_meta()
+    meta["isoPath"] = str(iso)
+    save_meta(meta)
+
+    emit("boot", 55, "Starting Tiny11 KVM installer (UEFI + TPM 2.0 + VirtIO-FS)…")
+    ok, err = boot_qemu(iso_path=str(iso), load_snap=False)
+    if not ok:
+        emit("error", 60, f"Tiny11 VM failed to start: {err}", done=True)
+        return 1
+
+    emit("display", 85, "Opening Tiny11 Setup display window…")
+    if shutil.which("spicy"):
+        subprocess.Popen(
+            ["spicy", "--title", "Atrium Tiny11 VM Setup", "-h", "127.0.0.1", "-p", str(SPICE_PORT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+    emit("done", 100, "Tiny11 VM booted! Finish Windows setup, enable Remote Desktop for seamless mode, then click 'Save Instant Snapshot'.", done=True)
+    return 0
+
+
+def cmd_snapshot() -> int:
+    if vm_pid() <= 0:
+        emit("error", 0, "Tiny11 VM is not running. Start it first to capture an instant-resume snapshot.", done=True)
+        return 1
+    emit("snapshot", 40, "Capturing live RAM + disk snapshot (atrium-ready)…")
+    res = qmp_cmd("human-monitor-command", {"command-line": f"savevm {SNAP_TAG}"}, timeout=60.0)
+    if res is None:
+        emit("error", 50, "Could not communicate with Tiny11 QMP monitor", done=True)
+        return 1
+    meta = load_meta()
+    meta["snapshotReady"] = True
+    save_meta(meta)
+    emit("done", 100, "Instant-resume Tiny11 snapshot saved! Windows apps will now resume in ~2–3 seconds.", done=True)
+    return 0
+
+
+def map_host_path_to_guest(exe_path: Path) -> str:
+    try:
+        rel = exe_path.resolve().relative_to(HOME.resolve())
+        return "Z:\\" + str(rel).replace("/", "\\")
+    except ValueError:
+        SHARED_DIR.mkdir(parents=True, exist_ok=True)
+        dst = SHARED_DIR / exe_path.name
+        if not dst.exists() or dst.stat().st_mtime != exe_path.stat().st_mtime:
+            shutil.copy2(exe_path, dst)
+        rel = dst.resolve().relative_to(HOME.resolve())
+        return "Z:\\" + str(rel).replace("/", "\\")
+
+
+def cmd_run(target_path: str) -> int:
+    exe = Path(target_path).expanduser().resolve()
+    if not DISK_IMG.is_file() or DISK_IMG.stat().st_size < (512 * 1024 * 1024):
+        emit("setup_required", 0, "Tiny11 Seamless VM is not set up yet. Select a Tiny11/Windows 11 ISO in the Setup Wizard to initialize it once.", done=True, extra={"needsSetup": True})
+        return 2
+
+    if vm_pid() <= 0:
+        snap = has_snapshot()
+        emit("boot", 25, "Resuming Tiny11 VM from instant snapshot…" if snap else "Booting Tiny11 Seamless VM…")
+        ok, err = boot_qemu(load_snap=snap)
+        if not ok:
+            emit("error", 30, f"Tiny11 VM failed to start: {err}", done=True)
+            return 1
+    else:
+        emit("boot", 40, "Connected to running Tiny11 VM…")
+
+    win_path = map_host_path_to_guest(exe) if exe.is_file() else ""
+    emit("connect", 65, f"Checking Seamless RemoteApp channel for {exe.name}…")
+
+    rdp_ready = False
+    for _ in range(14):
+        if port_open(RDP_PORT, timeout=0.35):
+            rdp_ready = True
+            break
+        time.sleep(0.45)
+
+    meta = load_meta()
+    rdp_bin = shutil.which("wlfreerdp3") or shutil.which("sdl-freerdp3") or shutil.which("wlfreerdp") or shutil.which("xfreerdp3") or shutil.which("xfreerdp")
+    if rdp_ready and rdp_bin and win_path:
+        emit("launch", 90, f"Opening {exe.name} seamlessly via Tiny11 RemoteApp…")
+        rdp_cmd = [
+            rdp_bin,
+            f"/v:127.0.0.1:{RDP_PORT}",
+            f"/u:{meta.get('user', 'Atrium')}",
+            "/cert:ignore",
+            "/dynamic-resolution",
+            "+clipboard",
+            "/sound:sys:pulse",
+            f"/app:program:{win_path},name:{exe.stem}",
+        ]
+        if meta.get("password"):
+            rdp_cmd.append(f"/p:{meta['password']}")
+        subprocess.Popen(rdp_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        emit("done", 100, f"{exe.name} launched seamlessly from Tiny11 VM!", done=True)
+        return 0
+
+    # Fallback: seamless SPICE window (prefer local UNIX socket for VirtIO-GPU Venus GL)
+    emit("launch", 88, f"Opening Tiny11 VM window ({win_path or 'Desktop'})…")
+    if shutil.which("spicy"):
+        spice_sock = VM_DIR / "spice.sock"
+        if spice_sock.exists():
+            sp_cmd = ["spicy", "--title", f"Atrium Tiny11 · {exe.name}", f"--uri=spice+unix://{spice_sock}"]
+        else:
+            sp_cmd = ["spicy", "--title", f"Atrium Tiny11 · {exe.name}", "-h", "127.0.0.1", "-p", str(SPICE_PORT)]
+        subprocess.Popen(
+            sp_cmd,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+    emit("done", 100, f"Tiny11 VM open — access {exe.name} at {win_path} (enable RDP inside Tiny11 for windowless RemoteApp).", done=True)
+    return 0
+
+
+def cmd_stop() -> int:
+    if vm_pid() <= 0:
+        print(json.dumps({"ok": True, "message": "Tiny11 VM is already stopped"}))
+        return 0
+    qmp_cmd("system_powerdown")
+    for _ in range(12):
+        if vm_pid() <= 0:
+            break
+        time.sleep(0.5)
+    if vm_pid() > 0:
+        qmp_cmd("quit")
+    print(json.dumps({"ok": True, "message": "Tiny11 VM stopped"}))
+    return 0
+
+
+def _is_valid_iso9660(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size < 100 * 1024 * 1024:
+        return False
+    try:
+        with open(path, "rb") as f:
+            f.seek(0x8001)
+            return f.read(5) == b"CD001"
+    except OSError:
+        return False
+
+
+def _download_resumable(url: str, dest: Path, label: str, min_bytes: int = 1024 * 1024) -> bool:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    emit("download", 20, f"Downloading {label}…")
+    res = subprocess.run(
+        ["curl", "-fSL", "--retry", "3", "--connect-timeout", "20", "-C", "-", "-o", str(dest), url],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if res.returncode != 0 or not dest.is_file() or dest.stat().st_size < min_bytes:
+        return False
+    return True
+
+
+def _build_autounattend_iso() -> bool:
+    stage = VM_DIR / "autounattend-stage"
+    stage.mkdir(parents=True, exist_ok=True)
+    bat = stage / "Install-Atrium-VirtIO-Venus.bat"
+    if not bat.is_file():
+        bat.write_text(
+            "@echo off\r\n"
+            "echo Installing Atrium VirtIO-GPU Venus WDDM driver and enabling RemoteApp...\r\n"
+            "reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server\" /v fDenyTSConnections /t REG_DWORD /d 0 /f\r\n"
+            "reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v fAllowUnlistedRemotePrograms /t REG_DWORD /d 1 /f\r\n"
+            "netsh advfirewall firewall set rule group=\"remote desktop\" new enable=Yes\r\n"
+            "if exist \"%~dp0viogpu3d\\viogpu3d.inf\" pnputil /add-driver \"%~dp0viogpu3d\\*.inf\" /install /subdirs\r\n"
+            "exit /b 0\r\n",
+            encoding="utf-8",
+        )
+    xml = stage / "autounattend.xml"
+    xml.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<unattend xmlns="urn:schemas-microsoft-com:unattend">\n'
+        '  <settings pass="specialize">\n'
+        '    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">\n'
+        '      <ComputerName>ATRIUM-TINY11</ComputerName>\n'
+        '    </component>\n'
+        '  </settings>\n'
+        '  <settings pass="oobeSystem">\n'
+        '    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">\n'
+        '      <UserAccounts><LocalAccounts><LocalAccount wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">'
+        '<Name>Atrium</Name><Group>Administrators</Group><Password><Value></Value><PlainText>true</PlainText></Password>'
+        '</LocalAccount></LocalAccounts></UserAccounts>\n'
+        '      <OOBE><HideEULAPage>true</HideEULAPage><ProtectYourPC>3</ProtectYourPC><SkipMachineOOBE>true</SkipMachineOOBE><SkipUserOOBE>true</SkipUserOOBE></OOBE>\n'
+        '    </component>\n'
+        '  </settings>\n'
+        '</unattend>\n',
+        encoding="utf-8",
+    )
+    out_iso = VM_DIR / "autounattend.iso"
+    for tool in ("xorriso", "mkisofs", "genisoimage"):
+        if shutil.which(tool):
+            cmd = ([tool, "-as", "mkisofs"] if tool == "xorriso" else [tool]) + ["-R", "-J", "-V", "ATRIUM_AUTO", "-o", str(out_iso), str(stage)]
+            if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                return out_iso.is_file()
+    return False
+
+
+def cmd_auto_provision() -> int:
+    VM_DIR.mkdir(parents=True, exist_ok=True)
+    (VM_DIR / "tpm").mkdir(exist_ok=True)
+    SHARED_DIR.mkdir(exist_ok=True)
+
+    # 1. Disk image (64G sparse qcow2)
+    if not DISK_IMG.is_file():
+        emit("disk", 10, "Creating 64 GB sparse Tiny11 disk image…")
+        subprocess.run(["qemu-img", "create", "-f", "qcow2", str(DISK_IMG), "64G"], check=True, stdout=subprocess.DEVNULL)
+
+    # 2. OVMF NVRAM copy
+    _, vars_tmpl = find_ovmf()
+    if not OVMF_VARS.is_file() and vars_tmpl:
+        shutil.copy2(vars_tmpl, OVMF_VARS)
+
+    # 3. VirtIO Windows drivers + viogpu3d Venus WDDM driver
+    cmd_fetch_assets()
+
+    # 4. Tiny11 ISO (resumable, ISO9660 CD001 verified)
+    tiny_iso = VM_DIR / "tiny11.iso"
+    if not _is_valid_iso9660(tiny_iso):
+        urls = [
+            "https://archive.org/download/tiny11-2311/tiny11%202311%20x64.iso",
+            "https://archive.org/download/tiny-11-core-x-64-beta-1/tiny11%20core%20x64%20beta%201.iso",
+        ]
+        ok = False
+        for u in urls:
+            if _download_resumable(u, tiny_iso, "Tiny11 x64 ISO", min_bytes=500 * 1024 * 1024) and _is_valid_iso9660(tiny_iso):
+                ok = True
+                break
+        if not ok:
+            emit("error", 0, "Could not download valid Tiny11 ISO (archive.org unreachable or incomplete).", done=False)
+            return 1
+
+    # 5. Unattended setup ISO
+    auto_ok = _build_autounattend_iso()
+    emit("done", 100, f"Tiny11 VirtIO-GPU Venus VM provisioned (autounattend={auto_ok}).", done=True)
+    return 0
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="atrium-tiny11-vm")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("status")
+    sub.add_parser("probe-gpu")
+    ps = sub.add_parser("setup")
+    ps.add_argument("iso")
+    sub.add_parser("snapshot")
+    sub.add_parser("fetch-assets")
+    sub.add_parser("auto-provision")
+    pr = sub.add_parser("run")
+    pr.add_argument("target")
+    sub.add_parser("stop")
+    args = p.parse_args()
+
+    if args.cmd == "status":
+        sys.exit(cmd_status())
+    if args.cmd == "probe-gpu":
+        print(json.dumps(probe_gpu_tier()))
+        sys.exit(0)
+    if args.cmd == "setup":
+        sys.exit(cmd_setup(args.iso))
+    if args.cmd == "snapshot":
+        sys.exit(cmd_snapshot())
+    if args.cmd == "fetch-assets":
+        sys.exit(cmd_fetch_assets())
+    if args.cmd == "auto-provision":
+        sys.exit(cmd_auto_provision())
+    if args.cmd == "run":
+        sys.exit(cmd_run(args.target))
+    if args.cmd == "stop":
+        sys.exit(cmd_stop())
+    p.print_help()
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

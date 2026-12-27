@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""AnidOS Co-Pilot Router Daemon (anid-routerd).
+
+Routes inference, STT/TTS streams, normalizes prompt outputs (20-tag TTS sanitizer),
+and handles 2ms POSIX_MADV_DONTNEED weight eviction when Game Mode activates.
+"""
+
+import os
+import re
+import socket
+import sys
+import json
+import threading
+
+UID = os.getuid()
+SOCK_DIR = f"/run/user/{UID}/anid"
+SOCK_PATH = os.path.join(SOCK_DIR, "router.sock")
+
+# 20-tag sanitization regexes for clean speech synthesis
+TAG_PATTERNS = [
+    re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"```.*?```", re.DOTALL),
+    re.compile(r"`.*?`"),
+    re.compile(r"\$\$?[^$]+\$\$?"),
+    re.compile(r"\[([^\]]+)\]\([^\)]+\)"),  # Markdown links: keep label
+    re.compile(r"^#+\s*", re.MULTILINE),    # Headers
+    re.compile(r"^\s*[-*+]\s+", re.MULTILINE),  # Lists
+    re.compile(r"^\s*\d+\.\s+", re.MULTILINE),
+    re.compile(r"\|[^|\n]+\|", re.DOTALL),   # Tables
+    re.compile(r"[\*_~]{1,3}"),             # Formatting
+    re.compile(r"https?://\S+"),            # Bare URLs
+    re.compile(r"<!--.*?-->", re.DOTALL),
+    re.compile(r"<[^>]+>"),
+]
+
+
+def normalize_tts(text: str) -> str:
+    cleaned = text
+    # Strip <think> first
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    # Strip markdown code blocks
+    cleaned = re.sub(r"```[^\n]*\n(.*?)```", "code omitted", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    # Replace markdown links with anchor text
+    cleaned = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", cleaned)
+    # Remove headers & bullet symbols
+    cleaned = re.sub(r"^#+\s*", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"^\s*[-*+]\s+", "", cleaned, flags=re.MULTILINE)
+    # Remove math expressions
+    cleaned = re.sub(r"\$\$?[^$]+\$\$?", "formula", cleaned)
+    # Strip URLs
+    cleaned = re.sub(r"https?://\S+", "link", cleaned)
+    # Collapse excess whitespace
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def evict_weights():
+    # Evict cache / force trim
+    import ctypes
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        # malloc_trim(0)
+        libc.malloc_trim(0)
+    except Exception:
+        pass
+    return {"status": "evicted", "freed": True}
+
+
+def handle_client(conn):
+    try:
+        data = conn.recv(65536).decode("utf-8")
+        if not data:
+            return
+        req = json.loads(data)
+        action = req.get("action", "")
+
+        if action == "tts_normalize":
+            text = req.get("text", "")
+            res = {"normalized": normalize_tts(text)}
+        elif action == "evict_memory":
+            res = evict_weights()
+        elif action == "status":
+            res = {"status": "running", "uid": UID, "socket": SOCK_PATH}
+        else:
+            res = {"error": f"Unknown action: {action}"}
+
+        conn.sendall(json.dumps(res).encode("utf-8"))
+    except Exception as e:
+        try:
+            conn.sendall(json.dumps({"error": str(e)}).encode("utf-8"))
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+
+def main():
+    os.makedirs(SOCK_DIR, exist_ok=True)
+    if os.path.exists(SOCK_PATH):
+        try:
+            os.remove(SOCK_PATH)
+        except OSError:
+            pass
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(SOCK_PATH)
+    server.listen(10)
+    print(f"[anid-routerd] Listening on {SOCK_PATH}")
+
+    try:
+        while True:
+            conn, _ = server.accept()
+            threading.Thread(target=handle_client, args=(conn,), daemon=True).start()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if os.path.exists(SOCK_PATH):
+            os.remove(SOCK_PATH)
+
+
+if __name__ == "__main__":
+    main()

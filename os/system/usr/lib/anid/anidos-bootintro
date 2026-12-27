@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Play AnidOS animated boot intro cleanly over DRM KMS while system services start.
+set -u
+
+VIDEO="/usr/share/anid/branding/Bootintro.mp4"
+[[ -f "$VIDEO" ]] || VIDEO="/usr/share/anid/branding/bootsplash-intro.mp4"
+
+# Keep VT1 silent and cursorless across Plymouth -> mpv -> SDDM handoff.
+dmesg -n 1 2>/dev/null || true
+printf '\033[?25l\033[2J\033[H' > /dev/tty1 2>/dev/null || true
+
+# Wait briefly for a DRM KMS device so VM/real GPUs are ready.
+i=0
+while [[ $i -lt 50 ]]; do
+    if compgen -G "/dev/dri/card*" >/dev/null; then
+        break
+    fi
+    sleep 0.05
+    i=$((i + 1))
+done
+
+# Release Plymouth DRM master without flushing any text onto tty1.
+if command -v plymouth >/dev/null 2>&1; then
+    plymouth deactivate 2>/dev/null || true
+    plymouth quit 2>/dev/null || true
+fi
+
+if [[ -f "$VIDEO" ]] && command -v mpv >/dev/null 2>&1; then
+    timeout 14 mpv \
+        --vo=drm \
+        --no-config \
+        --fs \
+        --keepaspect=yes \
+        --no-osd-bar \
+        --no-input-default-bindings \
+        --input-terminal=no \
+        --really-quiet \
+        --hwdec=no \
+        --ao=alsa \
+        --audio-fallback-to-null=yes \
+        "$VIDEO" >/dev/null 2>&1 || true
+fi
+
+# Stop early boot F6 listener right before SDDM takes over keyboard control.
+if [[ -f /run/anid-f6-sys.pid ]]; then
+    F6_PID=$(cat /run/anid-f6-sys.pid 2>/dev/null || true)
+    if [[ -n "$F6_PID" ]]; then
+        kill "$F6_PID" 2>/dev/null || true
+    fi
+    rm -f /run/anid-f6-sys.pid
+fi
+
+printf '\033[?25l\033[2J\033[H' > /dev/tty1 2>/dev/null || true
+exit 0

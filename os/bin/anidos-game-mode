@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# AnidOS Game Mode Controller — pauses local AI daemons, offloads LLM/TTS/STT
+# models to reclaim RAM/VRAM, and toggles performance power profile cleanly.
+set -u
+
+MODE="${1:-off}"
+UID_NUM="$(id -u)"
+RUN_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+SOCK="${RUN_DIR}/anid-assistant.sock"
+PREV_PROFILE_FILE="${RUN_DIR}/anidos-prev-power-profile"
+
+send_daemon_cmd() {
+    local enabled="$1"
+    [ -S "$SOCK" ] || return 0
+    python3 - "$SOCK" "$enabled" <<'PY' >/dev/null 2>&1 || true
+import json, socket, sys
+sock_path, enabled = sys.argv[1], sys.argv[2] == "true"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.5)
+s.connect(sock_path)
+s.sendall((json.dumps({"cmd": "game_mode", "enabled": enabled}) + "\n").encode())
+s.recv(4096)
+s.close()
+PY
+}
+
+if [ "$MODE" = "on" ]; then
+    # 1. Pause wakeword/assistant & offload in-process ONNX/agent resources
+    send_daemon_cmd "true"
+
+    # 2. Stop local LLM / TTS model servers to reclaim RAM & VRAM immediately
+    pkill -TERM -u "$UID_NUM" -f "llama-server|vllm-server|zonos3-server|omnivoice" 2>/dev/null || true
+
+    # 3. Switch to performance profile if available, remembering previous profile
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        cur="$(powerprofilesctl get 2>/dev/null || true)"
+        if [ -n "$cur" ] && [ ! -f "$PREV_PROFILE_FILE" ]; then
+            printf '%s\n' "$cur" > "$PREV_PROFILE_FILE"
+        fi
+        powerprofilesctl set performance 2>/dev/null || true
+    fi
+else
+    # 1. Restore previous power profile
+    if [ -f "$PREV_PROFILE_FILE" ] && command -v powerprofilesctl >/dev/null 2>&1; then
+        prev="$(cat "$PREV_PROFILE_FILE" 2>/dev/null || true)"
+        rm -f "$PREV_PROFILE_FILE"
+        [ -n "$prev" ] && powerprofilesctl set "$prev" 2>/dev/null || true
+    fi
+
+    # 2. Resume assistant wakeword listener cleanly
+    send_daemon_cmd "false"
+fi
+exit 0

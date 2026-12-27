@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Store
+GenericName=App Store & Package Manager
+Comment=Apple App Store-style Official Linux & AUR Package Store with 4-stage icon scraper
+Exec=anidos-app shelly
+Icon=/home/sadman/.local/share/icons/atrium-icons/atrium-store.png
+Terminal=false
+Categories=System;Utility;PackageManager;
+StartupWMClass=org.quickshell
+Keywords=Store;Shop;Shelly;Packages;Arch;Linux;AUR;Install;Update;Apps;Atrium OS;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Anid Windows App Manager
+Exec=anid-wam %f
+Icon=applications-system
+NoDisplay=true
+Terminal=false
+MimeType=application/x-ms-dos-executable;application/x-dosexec;application/vnd.microsoft.portable-executable;application/x-msi;application/x-msdownload;application/x-bat;application/msix;application/msixbundle;application/appx;application/appxbundle;

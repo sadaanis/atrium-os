@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# AnidOS Window Action Dispatcher
+# Fast, reliable window control actions for Hyprbars buttons & shortcuts
+set -euo pipefail
+
+case "${1:-}" in
+    close)
+        hyprctl dispatch 'hl.dsp.window.close()' >/dev/null 2>&1 || hyprctl eval 'hl.dispatch(hl.dsp.window.close())' >/dev/null 2>&1
+        ;;
+    float)
+        hyprctl repl '
+            local win = hl.get_active_window()
+            if not win then return end
+            local was_floating = win.floating
+            hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
+            if was_floating then return end
+            local mon = hl.get_active_monitor()
+            if not mon then return end
+            local scale = mon.scale or 1
+            local res = mon.reserved or { 0, 0, 0, 0 }
+            local usable_w = math.max(320, math.floor(mon.width / scale) - (res[1] or 0) - (res[3] or 0))
+            local usable_h = math.max(240, math.floor(mon.height / scale) - (res[2] or 0) - (res[4] or 0))
+            local max_w = usable_w - 48
+            local max_h = usable_h - 48
+            local cur_w = (win.size and (win.size.x or win.size[1])) or math.floor(usable_w * 0.68)
+            local cur_h = (win.size and (win.size.y or win.size[2])) or math.floor(usable_h * 0.72)
+            local target_w = math.min(max_w, math.max(480, math.floor(math.min(cur_w, usable_w * 0.72))))
+            local target_h = math.min(max_h, math.max(340, math.floor(math.min(cur_h, usable_h * 0.74))))
+            hl.dispatch(hl.dsp.window.resize({ x = target_w, y = target_h, exact = true }))
+            hl.dispatch(hl.dsp.window.center())
+        ' >/dev/null 2>&1 || hyprctl eval 'hl.dispatch(hl.dsp.window.float({ action = "toggle" }))' >/dev/null 2>&1
+        ;;
+    minimize)
+        # Move active window to special:minimized workspace, keep it invisible/untouchable, and close scratchpad overlay
+        hyprctl repl 'local win = hl.get_active_window(); if win then hl.dispatch(hl.dsp.window.move({ window = "address:" .. win.address, workspace = "special:minimized", follow = false })); for _, m in ipairs(hl.get_monitors() or {}) do if m.special_workspace and m.special_workspace.name == "special:minimized" then hl.dispatch(hl.dsp.workspace.toggle_special("minimized")) end end end' >/dev/null 2>&1
+        ;;
+    restore)
+        # Restore the most recently focused minimized window back to active workspace
+        hyprctl repl 'local target = nil; for _, w in ipairs(hl.get_windows() or {}) do if w.workspace and w.workspace.name == "special:minimized" then if not target or (w.focus_history_id and target.focus_history_id and w.focus_history_id < target.focus_history_id) then target = w end end end; if target then hl.dispatch(hl.dsp.window.move({ window = "address:" .. target.address, workspace = "m+0" })); hl.dispatch(hl.dsp.focus({ window = "address:" .. target.address })); for _, m in ipairs(hl.get_monitors() or {}) do if m.special_workspace and m.special_workspace.name == "special:minimized" then hl.dispatch(hl.dsp.workspace.toggle_special("minimized")) end end end' >/dev/null 2>&1
+        ;;
+    minimize-toggle)
+        # If active window is on a normal workspace, minimize it; otherwise restore the latest minimized window
+        hyprctl repl 'local win = hl.get_active_window(); if win and win.workspace and not win.workspace.name:match("^special") then hl.dispatch(hl.dsp.window.move({ window = "address:" .. win.address, workspace = "special:minimized", follow = false })); for _, m in ipairs(hl.get_monitors() or {}) do if m.special_workspace and m.special_workspace.name == "special:minimized" then hl.dispatch(hl.dsp.workspace.toggle_special("minimized")) end end else local target = nil; for _, w in ipairs(hl.get_windows() or {}) do if w.workspace and w.workspace.name == "special:minimized" then if not target or (w.focus_history_id and target.focus_history_id and w.focus_history_id < target.focus_history_id) then target = w end end end; if target then hl.dispatch(hl.dsp.window.move({ window = "address:" .. target.address, workspace = "m+0" })); hl.dispatch(hl.dsp.focus({ window = "address:" .. target.address })); for _, m in ipairs(hl.get_monitors() or {}) do if m.special_workspace and m.special_workspace.name == "special:minimized" then hl.dispatch(hl.dsp.workspace.toggle_special("minimized")) end end end end' >/dev/null 2>&1
+        ;;
+    maximize)
+        # Toggle maximized state (fills usable workarea respecting top bar / bottom taskbar).
+        # For floating windows (macOS & Windows presets), save exact floating geometry in
+        # $XDG_RUNTIME_DIR/atrium-win-geom.json and expand/restore cleanly!
+        # For tiled windows, toggle Hyprland native maximized mode (preserving bars/gaps).
+        hyprctl repl '
+            local win = hl.get_active_window()
+            if not win then return end
+            if not win.floating then
+                hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
+                return
+            end
+            local mon = hl.get_active_monitor()
+            if not mon then
+                hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
+                return
+            end
+            local scale = mon.scale or 1
+            local res = mon.reserved or { 0, 0, 0, 0 }
+            local mon_x = mon.x or 0
+            local mon_y = mon.y or 0
+            local pad = 10
+            local work_x = mon_x + (res[1] or 0) + pad
+            local work_y = mon_y + (res[2] or 0) + pad
+            local work_w = math.max(360, math.floor(mon.width / scale) - (res[1] or 0) - (res[3] or 0) - pad * 2)
+            local work_h = math.max(260, math.floor(mon.height / scale) - (res[2] or 0) - (res[4] or 0) - pad * 2)
+
+            local cur_x = (win.at and (win.at.x or win.at[1])) or work_x
+            local cur_y = (win.at and (win.at.y or win.at[2])) or work_y
+            local cur_w = (win.size and (win.size.x or win.size[1])) or 800
+            local cur_h = (win.size and (win.size.y or win.size[2])) or 600
+
+            local rt = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
+            local geom_path = rt .. "/atrium-win-geom-" .. tostring(win.address):gsub("[^%w]", "") .. ".txt"
+            local is_max = (math.abs(cur_w - work_w) <= 36 and math.abs(cur_h - work_h) <= 36)
+
+            if is_max then
+                local f = io.open(geom_path, "r")
+                if f then
+                    local sx, sy, sw, sh = (f:read("*a") or ""):match("(-?%d+)%s+(-?%d+)%s+(%d+)%s+(%d+)")
+                    f:close()
+                    os.remove(geom_path)
+                    if sx and sy and sw and sh then
+                        hl.dispatch(hl.dsp.window.resize({ x = tonumber(sw), y = tonumber(sh), exact = true }))
+                        hl.dispatch(hl.dsp.window.move({ x = tonumber(sx), y = tonumber(sy), exact = true }))
+                        return
+                    end
+                end
+                local rw = math.floor(work_w * 0.70)
+                local rh = math.floor(work_h * 0.74)
+                hl.dispatch(hl.dsp.window.resize({ x = rw, y = rh, exact = true }))
+                hl.dispatch(hl.dsp.window.center())
+            else
+                local f = io.open(geom_path, "w")
+                if f then
+                    f:write(string.format("%d %d %d %d\n", math.floor(cur_x), math.floor(cur_y), math.floor(cur_w), math.floor(cur_h)))
+                    f:close()
+                end
+                hl.dispatch(hl.dsp.window.resize({ x = work_w, y = work_h, exact = true }))
+                hl.dispatch(hl.dsp.window.move({ x = work_x, y = work_y, exact = true }))
+            end
+        ' >/dev/null 2>&1 || hyprctl eval 'hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))' >/dev/null 2>&1
+        ;;
+    fullscreen)
+        hyprctl eval 'hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))' >/dev/null 2>&1
+        ;;
+    kill)
+        hyprctl dispatch 'hl.dsp.window.kill()' >/dev/null 2>&1 || hyprctl eval 'hl.dispatch(hl.dsp.window.kill())' >/dev/null 2>&1
+        ;;
+    *)
+        echo "Usage: anidos-window <close|float|minimize|restore|minimize-toggle|maximize|kill>" >&2
+        exit 1
+        ;;
+esac

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Anid Darwin App Manager
+Exec=anid-dam %f
+Icon=applications-other
+NoDisplay=true
+Terminal=false
+MimeType=application/x-apple-diskimage;application/x-macos-pkg;application/x-newton-compatible-pkg;
