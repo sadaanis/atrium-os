@@ -239,6 +239,8 @@ html[data-theme=light] .btn--ghost{background:rgba(255,255,255,.64);border-color
   background:rgba(10,13,20,.42);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.12)}
 html[data-theme=light] .hero__spec{color:rgba(14,18,26,.88);background:rgba(255,255,255,.72);border-color:rgba(10,15,30,.12)}
 .hero__spec span{opacity:.5;margin:0 4px}
+.hero__manifesto{margin:12px 0 0;font:500 13.5px/1.3 var(--font);letter-spacing:-.012em;color:rgba(244,246,250,.76);text-shadow:0 2px 14px rgba(0,0,0,.4)}
+html[data-theme=light] .hero__manifesto{color:rgba(14,18,26,.72);text-shadow:none}
 
 /* Full-bleed interactive windows layer covers ENTIRE hero desktop (drag all the way up under Dynamic Island!) */
 .hdesk__wins{position:absolute;inset:0;z-index:8;pointer-events:none}
