@@ -245,7 +245,7 @@
   const nextTrack = () => PLAYLIST[(trackIdx + 1) % PLAYLIST.length];
 
   const playBtn = $("#npPlay"), sumPlay = $("#sumPlay");
-  const muteBtn = $("#npMute"), sumMute = $("#sumMute");
+  const muteBtn = $("#npMute"), sumMute = $("#sumMute"), fabMute = $("#fabMute");
   const fill = $("#npFill"), sumFill = $("#sumFill");
   const islNp = $("#islNp"), npCur = $("#npCur"), npDur = $("#npDur"), npStatus = $("#npStatus");
   const islNpArt = $("#islNpArt"), sumArt = $("#sumArt"), sumTitle = $("#sumTitle"), sumArtist = $("#sumArtist");
@@ -284,9 +284,11 @@
     const pct = (Math.min(1, secPos / dur) * 100).toFixed(2) + "%";
     islNp?.classList.toggle("paused", !isPlaying);
     [playBtn, sumPlay].forEach(b => { if (b) $("use", b).setAttribute("href", isPlaying ? "#i-pause" : "#i-play"); });
-    [muteBtn, sumMute].forEach(b => {
+    [muteBtn, sumMute, fabMute].forEach(b => {
       if (!b) return;
       b.classList.toggle("is-muted", isMuted);
+      b.setAttribute("aria-pressed", String(isMuted));
+      b.setAttribute("aria-label", isMuted ? "Unmute background music" : "Mute background music");
       b.title = isMuted ? "Muted — click to unmute" : "Sound on — click to mute";
       $("use", b).setAttribute("href", isMuted ? "#i-mute" : "#i-vol");
     });
@@ -320,7 +322,13 @@
   function setMuted(next) {
     isMuted = next;
     if (ytReady && ytPlayer) {
-      try { isMuted ? ytPlayer.mute() : ytPlayer.unMute(); } catch {}
+      try {
+        if (isMuted) ytPlayer.mute();
+        else {
+          ytPlayer.unMute();
+          if (!userPaused && !ytPlaying) ytPlayer.playVideo();
+        }
+      } catch {}
     }
     syncMusicUi();
   }
@@ -424,7 +432,7 @@
   $$(".mc__src").forEach(b => b.addEventListener("click", () => switchSource(b.dataset.src)));
 
   [playBtn, sumPlay].forEach(b => b?.addEventListener("click", togglePlay));
-  [muteBtn, sumMute].forEach(b => b?.addEventListener("click", () => setMuted(!isMuted)));
+  [muteBtn, sumMute, fabMute].forEach(b => b?.addEventListener("click", () => setMuted(!isMuted)));
   $("#npPrev")?.addEventListener("click", () => {
     if (secPos > 3) {
       secPos = 0;
