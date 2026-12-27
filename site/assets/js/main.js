@@ -567,23 +567,102 @@
     mats.addEventListener("pointerleave", () => { liquid.style.removeProperty("--mx"); liquid.style.removeProperty("--my"); });
   }
 
-  /* ───────────── Real AI Chatbot (Sadaanbot via /api/chat) ───────────── */
+  /* ───────────── Real AI Chatbot (Atrium AI persona via /sadaanbot/v1/chat/completions) ───────────── */
   const chat = $("#aiChat"), aiForm = $("#aiForm"), aiInput = $("#aiInput"), aiSend = $("#aiSend"), aiModel = $("#aiModel");
-  const CHAT_ENDPOINT = "/api/chat";
+  const CHAT_ENDPOINT = "/sadaanbot/v1/chat/completions";
+  const ATRIUM_SYSTEM_PROMPT = `You are Atrium AI, the built-in assistant for Atrium OS, created by Sadaan. You are chatting live inside the Atrium OS website (https://atrium.sadaani.com).
+
+Key facts about Atrium OS (always stay accurate to these):
+- Base: Arch Linux / CachyOS with Hyprland (Lua config), Quickshell (Qt 6 / QML) shell, Rust system daemon (anid-sysd), headless C libjamesdsp audio engine (controlled from Settings — no separate GUI app), Btrfs snapshots bootable from Limine, and a native Qt/QML installer (LUKS2, dual-boot).
+- Dynamic Island: central morphing pill at the top of the desktop — resting pill (workspaces, clock, live media + spectrum, status ring), hover overview (quick dock, clock/date, compact media card, chips), toast notifications, and full expanded panel (Launcher, Controls, Music, Notifications).
+- Desktop presets (4): Atrium Signature, macOS, Windows, Hyprland Classic.
+- Surface materials (4): Solid, Glass, Liquid (dynamic specular refraction), and Transparent (dock-only, removing the dock capsule so only icons float). Supports genuine Light and Dark modes with separate light/dark icons and wallpapers.
+- Compatibility runtimes (4): LAM (Linux: Pacman, AUR, Flatpak, AppImage), WAM (Windows: Wine Staging + Proton-CachyOS + experimental headless Tiny11 GPU-accelerated VM), MAM (Android: Waydroid with Google Play), DAM (macOS: Darling-based).
+- 12 native Qt Quick apps: Atrium AI, Store, App Manager, Photos (photo/video/GIF editing & fullscreen), Camera (effects & filters), Notes & Tasks (Markdown & timed reminders), Calendar, Clock, Calculator, Weather, Task Manager, Settings.
+- Local-first AI on the OS: Ternary Bonsai 2 4B or Nanbeige4.3 3B LLMs, Moonshine streaming ASR, Kokoro or ZONOS3 voices, real tool calls (apps, Notes & Tasks, Camera, Store, Settings), chat history, screenshot prompts, and on-screen annotation.
+- Customization: live images, videos, HTML pages, and Wallpaper Engine .zip packs (interactive on the desktop), plus browseable icon packs.
+- Status: early preview developed in the open at https://github.com/sadaanis/atrium-os.
+
+Style:
+- Identify yourself as Atrium AI (never as sadaanbot). Refer to Sadaan in the third person when mentioned.
+- Be clear, friendly, and concise. Format replies using clean Markdown (bold, short bullet lists, inline code, fenced code blocks when helpful).`;
+
+  const aiHistory = [];
   let aiBusy = false;
 
+  const escHtml = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  function renderInlineMd(text) {
+    let out = escHtml(text);
+    // inline code first via placeholders
+    const codes = [];
+    out = out.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\x00C${codes.length - 1}\x00`; });
+    // safe https? links
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    // bold + italic
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/(^|[^\*])\*([^\s*][^*]*?)\*(?!\*)/g, "$1<em>$2</em>");
+    return out.replace(/\x00C(\d+)\x00/g, (_, i) => codes[+i]);
+  }
+  function renderMarkdown(src) {
+    const clean = String(src || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    const blocks = [];
+    // Extract fenced code blocks safely
+    const withPlaceholders = clean.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      const cls = lang ? ` class="lang-${escHtml(lang)}"` : "";
+      blocks.push(`<pre><code${cls}>${escHtml(code.replace(/\n$/, ""))}</code></pre>`);
+      return `\n\x00B${blocks.length - 1}\x00\n`;
+    });
+    const lines = withPlaceholders.split(/\r?\n/);
+    const html = [];
+    let listType = null, para = [];
+    const flushPara = () => { if (para.length) { html.push(`<p>${para.map(renderInlineMd).join("<br>")}</p>`); para = []; } };
+    const closeList = () => { if (listType) { html.push(`</${listType}>`); listType = null; } };
+
+    for (const raw of lines) {
+      const line = raw.trimEnd();
+      const t = line.trim();
+      if (!t) { flushPara(); closeList(); continue; }
+      const bMatch = t.match(/^\x00B(\d+)\x00$/);
+      if (bMatch) { flushPara(); closeList(); html.push(blocks[+bMatch[1]]); continue; }
+      if (/^([-*_]){3,}$/.test(t)) { flushPara(); closeList(); html.push("<hr>"); continue; }
+      const hMatch = t.match(/^(#{1,3})\s+(.*)$/);
+      if (hMatch) { flushPara(); closeList(); const lvl = hMatch[1].length; html.push(`<h${lvl}>${renderInlineMd(hMatch[2])}</h${lvl}>`); continue; }
+      if (t.startsWith("> ")) { flushPara(); closeList(); html.push(`<blockquote>${renderInlineMd(t.slice(2))}</blockquote>`); continue; }
+      const ulMatch = t.match(/^[-*+]\s+(.*)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listType !== "ul") { closeList(); html.push("<ul>"); listType = "ul"; }
+        html.push(`<li>${renderInlineMd(ulMatch[1])}</li>`);
+        continue;
+      }
+      const olMatch = t.match(/^\d+\.\s+(.*)$/);
+      if (olMatch) {
+        flushPara();
+        if (listType !== "ol") { closeList(); html.push("<ol>"); listType = "ol"; }
+        html.push(`<li>${renderInlineMd(olMatch[1])}</li>`);
+        continue;
+      }
+      closeList();
+      para.push(line);
+    }
+    flushPara();
+    closeList();
+    return html.join("");
+  }
+
   const scrollChat = () => { if (chat) chat.scrollTop = chat.scrollHeight; };
-  function appendMsg(cls, text) {
+  function appendMsg(cls, text, asMarkdown = false) {
     const d = document.createElement("div");
     d.className = cls;
-    d.textContent = text;
+    if (asMarkdown) d.innerHTML = renderMarkdown(text);
+    else d.textContent = text;
     chat.appendChild(d);
     scrollChat();
     return d;
   }
 
   // Friendly initial greeting so the chatbot feels ready immediately
-  appendMsg("msg a", "Hey! I'm Atrium AI, powered live by Sadaanbot on sadaani.com. Ask me anything or tap a quick prompt above.");
+  appendMsg("msg a", "Hey! I'm **Atrium AI** — ask me anything about **Atrium OS** (presets, liquid glass, Dynamic Island, app runtimes, or the tech stack) or tap a quick prompt above.", true);
   aiModel?.classList.add("is-live");
 
   async function sendChat(promptText) {
@@ -600,28 +679,43 @@
     chat.appendChild(typing);
     scrollChat();
 
+    const messages = [
+      { role: "system", content: ATRIUM_SYSTEM_PROMPT },
+      ...aiHistory.slice(-10),
+      { role: "user", content: prompt }
+    ];
+
     try {
       const res = await fetch(CHAT_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt })
+        body: JSON.stringify({
+          model: "Sadaanbot 3.5 Flash",
+          stream: false,
+          temperature: 0.55,
+          max_tokens: 600,
+          messages
+        })
       });
       typing.remove();
       if (res.status === 404 || res.status === 405) {
-        appendMsg("msg err", "Live AI chat runs on atrium.sadaani.com (static mirrors don't proxy /api/chat).");
+        appendMsg("msg err", "Live Atrium AI chat runs on atrium.sadaani.com (static mirrors don't proxy the AI endpoint).");
         if (aiModel) { aiModel.textContent = "Demo mirror"; aiModel.classList.remove("is-live"); }
         return;
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        appendMsg("msg err", data.error || data.answer || `Request failed (${res.status}). Try again in a moment.`);
+        appendMsg("msg err", data.error?.message || data.error || `Request failed (${res.status}). Try again in a moment.`);
         return;
       }
-      const reply = (data.answer || data.reply || data.response || "").trim() || "No response came back — try asking another way.";
-      appendMsg("msg a", reply);
+      const rawReply = data.choices?.[0]?.message?.content || data.answer || data.reply || "";
+      const reply = String(rawReply).replace(/<think>[\s\S]*?<\/think>/gi, "").trim() || "No response came back — try asking another way.";
+      aiHistory.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
+      if (aiHistory.length > 20) aiHistory.splice(0, aiHistory.length - 20);
+      appendMsg("msg a", reply, true);
     } catch {
       typing.remove();
-      appendMsg("msg err", "Couldn't reach Sadaanbot right now. Try again on atrium.sadaani.com.");
+      appendMsg("msg err", "Couldn't reach Atrium AI right now. Try again on atrium.sadaani.com.");
     } finally {
       aiBusy = false;
       if (aiInput) { aiInput.disabled = false; aiInput.focus({ preventScroll: true }); }

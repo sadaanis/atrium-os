@@ -1,4 +1,11 @@
 :80 {
+	handle /sadaanbot/v1/chat/completions {
+		reverse_proxy https://sadaani.com {
+			header_up Host sadaani.com
+			header_up Origin https://sadaani.com
+		}
+	}
+
 	handle /api/chat {
 		reverse_proxy https://sadaani.com {
 			header_up Host sadaani.com
