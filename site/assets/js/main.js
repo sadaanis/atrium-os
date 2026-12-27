@@ -742,42 +742,43 @@ Style:
   // stagger children of revealed grids
   $$(".grid3,.grid4,.bento,.appgrid,.mats,.stack").forEach(g => [...g.children].forEach(k => { k.classList.add("reveal"); rio.observe(k); }));
 
-  /* ───────────── Studio hero desktop (scroll settle, draggable windows, layout/material controls, inline ⌘K) ───────────── */
-  const hDesk = $("#hDesk"), hClock = $("#hClock"), hState = $("#hState"), hIsland = $("#hIsland");
+  /* ───────────── Unified full-bleed hero desktop (parallax wallpaper, draggable windows, layout/material controls, ⌘K) ───────────── */
+  const hDesk = $("#hDesk"), hWins = $(".hdesk__wins");
   const hMatBtn = $("#hMatBtn"), hThemeBtn = $("#hThemeBtn"), hPal = $("#hPal"), hCmdOpen = $("#hCmdOpen"), hPalClose = $("#hPalClose");
   const cmdInput = $("#cmdInput"), cmdList = $("#cmdList"), cmdStatus = $("#cmdStatus");
   let renderCmds = null;
 
   if (hDesk) {
-    const syncHClock = () => { if (hClock) hClock.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); };
-    syncHClock(); setInterval(syncHClock, 15000);
     const syncHThemeBtn = () => { if (hThemeBtn) hThemeBtn.textContent = root.dataset.theme === "light" ? "Dark" : "Light"; };
     syncHThemeBtn();
 
+    // Subtle full-bleed wallpaper parallax + top-fade only once scrolled past hero top
+    const topFade = $(".top-fade");
+    const syncTopFade = () => topFade?.classList.toggle("is-on", scrollY > 60);
+    syncTopFade();
+    addEventListener("scroll", syncTopFade, { passive: true });
     if (!reduceMotion) {
       let hTick = false;
-      const updateTilt = () => {
-        const p = Math.min(1, Math.max(0, scrollY / 380));
-        hDesk.style.setProperty("--tilt", ((1 - p) * 5.2).toFixed(2) + "deg");
-        hDesk.style.setProperty("--hsc", (0.98 + p * 0.02).toFixed(3));
+      const updateWall = () => {
+        const y = Math.min(80, Math.max(0, scrollY * 0.14));
+        hDesk.style.setProperty("--wy", y.toFixed(1) + "px");
         hTick = false;
       };
-      updateTilt();
-      addEventListener("scroll", () => { if (!hTick) { hTick = true; requestAnimationFrame(updateTilt); } }, { passive: true });
-    } else {
-      hDesk.style.setProperty("--tilt", "0deg");
-      hDesk.style.setProperty("--hsc", "1");
+      addEventListener("scroll", () => { if (!hTick) { hTick = true; requestAnimationFrame(updateWall); } }, { passive: true });
     }
 
+    const resetDraggedInline = () => {
+      ["#hwTerm", "#hwNote"].forEach(sel => {
+        const el = $(sel);
+        if (!el) return;
+        el.style.left = ""; el.style.top = ""; el.style.right = ""; el.style.bottom = ""; el.style.width = ""; el.style.height = "";
+      });
+    };
+
     const setHLayout = (layout) => {
+      resetDraggedInline();
       hDesk.dataset.layout = layout;
       $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === layout));
-      if (hState) hState.textContent = layout === "tile" ? "TILE" : layout === "dock" ? "DOCK" : "WS 1";
-      if (layout === "float") {
-        const t = $("#hwTerm"), n = $("#hwNote");
-        if (t) { t.style.left = "7%"; t.style.top = "18%"; t.style.width = "45%"; t.style.height = "56%"; }
-        if (n) { n.style.left = "48%"; n.style.top = "26%"; n.style.width = "44%"; n.style.height = "52%"; }
-      }
     };
     $$("[data-hlayout]").forEach(b => b.addEventListener("click", () => setHLayout(b.dataset.hlayout)));
 
@@ -794,29 +795,33 @@ Style:
       syncHThemeBtn();
     });
 
-    let wsIdx = 1;
-    hIsland?.addEventListener("click", () => {
-      wsIdx = (wsIdx % 4) + 1;
-      $$(".hi-dots i", hIsland).forEach((d, k) => d.classList.toggle("on", k === wsIdx - 1));
-      if (hState) hState.textContent = `WS ${wsIdx}`;
-    });
-
     const bringFront = (el) => { $$(".hwin", hDesk).forEach(w => w.classList.toggle("is-front", w === el)); };
     $$(".hwin", hDesk).forEach(win => win.addEventListener("pointerdown", () => bringFront(win)));
-    $("#hwNote")?.classList.add("is-front");
 
+    // Smooth dragging across the entire full-bleed desktop canvas
     $$("[data-drag]", hDesk).forEach(handle => {
       let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, target = null, deskRect = null, winRect = null;
       handle.addEventListener("pointerdown", e => {
+        if (window.innerWidth <= 860) return;
         if (e.button !== 0 && e.pointerType === "mouse") return;
         target = $("#" + handle.dataset.drag);
-        if (!target) return;
-        if (hDesk.dataset.layout === "tile") setHLayout("float");
+        if (!target || !hWins) return;
+        if (hDesk.dataset.layout === "tile") {
+          hDesk.dataset.layout = "float";
+          $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "float"));
+        }
         bringFront(target);
-        deskRect = hDesk.getBoundingClientRect();
+        deskRect = hWins.getBoundingClientRect();
         winRect = target.getBoundingClientRect();
         ox = winRect.left - deskRect.left;
         oy = winRect.top - deskRect.top;
+        // Convert bottom/right anchored styles to explicit left/top pixels while dragging
+        target.style.left = ox + "px";
+        target.style.top = oy + "px";
+        target.style.right = "auto";
+        target.style.bottom = "auto";
+        target.style.width = winRect.width + "px";
+        target.style.height = winRect.height + "px";
         sx = e.clientX; sy = e.clientY;
         dragging = true;
         target.classList.add("is-dragging");
@@ -825,9 +830,9 @@ Style:
       handle.addEventListener("pointermove", e => {
         if (!dragging || !target) return;
         const nx = Math.max(8, Math.min(deskRect.width - winRect.width - 8, ox + (e.clientX - sx)));
-        const ny = Math.max(48, Math.min(deskRect.height - winRect.height - 62, oy + (e.clientY - sy)));
-        target.style.left = ((nx / deskRect.width) * 100).toFixed(2) + "%";
-        target.style.top = ((ny / deskRect.height) * 100).toFixed(2) + "%";
+        const ny = Math.max(-220, Math.min(deskRect.height - winRect.height - 68, oy + (e.clientY - sy)));
+        target.style.left = nx + "px";
+        target.style.top = ny + "px";
       });
       const stop = () => { if (!dragging) return; dragging = false; target?.classList.remove("is-dragging"); };
       handle.addEventListener("pointerup", stop);
@@ -863,7 +868,7 @@ Style:
       { label: () => root.dataset.theme === "light" ? "Switch to Dark mode" : "Switch to Light mode", hint: "Appearance", icon: "i-sun", keys: "theme dark light appearance mode",
         run: () => { const next = root.dataset.theme === "light" ? "dark" : "light"; setTheme(next); closeHPal(); showToast({ name: "Appearance", icon: "settings", blurb: `Switched to ${next} mode.` }); } },
       { label: "Tile hero windows (Hyprland split)", hint: "Hero", icon: "i-terminal", keys: "tile split hyprland layout snap",
-        run: () => { if (hDesk) hDesk.dataset.layout = "tile"; $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "tile")); if (hState) hState.textContent = "TILE"; closeHPal(); } },
+        run: () => { if (hDesk) { ["#hwTerm", "#hwNote"].forEach(s => { const el = $(s); if (el) { el.style.left = el.style.top = el.style.right = el.style.bottom = el.style.width = el.style.height = ""; } }); hDesk.dataset.layout = "tile"; } $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "tile")); closeHPal(); } },
       { label: "Switch desktop to macOS", hint: "Preset", icon: "i-layers", keys: "macos dock notch preset desktop",
         run: () => { closeHPal(); setSeg("preset", "macos", true); $("#desktop")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); } },
       { label: "Switch desktop to Windows", hint: "Preset", icon: "i-layers", keys: "windows taskbar preset desktop",
