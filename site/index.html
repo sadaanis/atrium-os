@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=11">
+<link rel="stylesheet" href="assets/css/style.css?v=12">
 </head>
 <body>
 
@@ -199,10 +199,17 @@
 <!-- ───────── Hero ───────── -->
 <header class="hero" id="top" data-section="Atrium" data-icon="assistant" data-blurb="A desktop with superpowers.">
   <div class="hero__wall" aria-hidden="true"></div>
+  <canvas class="hero__fx" id="heroFx" aria-hidden="true"></canvas>
+  <div class="hero__grid" aria-hidden="true"></div>
+  <div class="hero__glow" id="heroGlow" aria-hidden="true"></div>
   <div class="hero__veil" aria-hidden="true"></div>
   <div class="wrap hero__inner">
-    <svg class="hero__logo reveal" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".28"/></svg>
-    <h1 class="reveal">A desktop with<br><span class="grad">superpowers.</span></h1>
+    <button class="hero__prism reveal" id="heroPrism" type="button" aria-label="Pulse Atrium logo">
+      <span class="hero__ring" aria-hidden="true"></span>
+      <span class="hero__ripple" id="heroRipple" aria-hidden="true"></span>
+      <svg class="hero__logo" viewBox="0 0 64 64" aria-hidden="true"><polygon points="32,8 56,52 8,52" fill="none" stroke="url(#gLogo)" stroke-width="4.5" stroke-linejoin="round"/><polygon points="32,22 44,44 20,44" fill="url(#gLogo)" fill-opacity=".28"/></svg>
+    </button>
+    <h1 class="reveal">A desktop with<br><span class="grad grad--alive">superpowers.</span></h1>
     <p class="lede reveal">Atrium OS wraps Linux in a Dynamic Island, liquid-glass materials and a local-first AI&nbsp;assistant — with one place to run Linux, Windows, Android and macOS&nbsp;apps.</p>
 
     <div class="cta reveal">
@@ -210,16 +217,23 @@
       <a class="btn" href="https://github.com/sadaanis/atrium-os" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> Source on GitHub</a>
     </div>
 
-    <!-- Real interactive Atrium OS command bar: executes actions live on this page -->
-    <div class="cmd reveal" id="heroCmd" role="region" aria-label="Try Atrium OS commands">
+    <!-- Mixed: real interactive command bar + superpower trigger strip -->
+    <div class="cmd reveal" id="heroCmd" role="region" aria-label="Try Atrium OS superpowers">
+      <div class="cmd__powers" id="heroPowers" role="group" aria-label="Quick superpowers">
+        <button class="power" type="button" data-color="56,189,248" data-act="launcher"><svg><use href="#i-layers"/></svg> Dynamic Island</button>
+        <button class="power" type="button" data-color="192,132,252" data-act="liquid"><svg><use href="#i-image"/></svg> Liquid Glass</button>
+        <button class="power" type="button" data-color="129,140,248" data-act="ai"><svg><use href="#i-bolt"/></svg> Local AI</button>
+        <button class="power" type="button" data-color="48,209,88" data-act="preset"><svg><use href="#i-terminal"/></svg> Switch Preset</button>
+        <button class="power" type="button" data-color="251,146,60" data-act="theme"><svg><use href="#i-sun"/></svg> Light / Dark</button>
+      </div>
       <div class="cmd__bar">
         <svg class="cmd__ico"><use href="#i-search"/></svg>
-        <input id="cmdInput" type="text" placeholder="Run a command…  try “light”, “hyprland”, “ai”, or “iso”" autocomplete="off" spellcheck="false" aria-label="Filter Atrium OS commands">
+        <input id="cmdInput" type="text" placeholder="Run a superpower…  try “hyprland”, “mute”, “ai”, or “iso”" autocomplete="off" spellcheck="false" aria-label="Filter Atrium OS commands">
         <kbd>↑↓</kbd><kbd>↵</kbd>
       </div>
       <ul class="cmd__list" id="cmdList" role="listbox" aria-label="Quick OS actions"></ul>
       <div class="cmd__foot">
-        <span id="cmdStatus">Click or press Enter — runs live on this page.</span>
+        <span id="cmdStatus">Click a superpower or press Enter — runs live on this page.</span>
         <span class="cmd__ver">Atrium OS v0.1</span>
       </div>
     </div>
@@ -485,6 +499,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=11" defer></script>
+<script src="assets/js/main.js?v=12" defer></script>
 </body>
 </html>
