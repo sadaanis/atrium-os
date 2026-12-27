@@ -1229,10 +1229,17 @@ class Installer:
                 pass
         self.chroot(f"chown -R {shlex.quote(u)}:{shlex.quote(u)} {shlex.quote(st)}", check=False)
 
-        # Queue all selected optional apps (OnlyOffice, VSCodium, Steam, OBS, etc.)
-        # for automatic background install on internet connect
+        # Queue trimmed ISO payloads + user-selected optional apps for automatic
+        # background download/install on first internet connect.
         opt_apps = c.get("optionalApps") or {}
-        deferred = []
+        deferred = [
+            "@waydroid-gapps",
+            "wine::/usr/lib/wine/x86_64-unix",
+            "papirus-icon-theme::/usr/share/icons/Papirus/64x64",
+            "whitesur-icon-theme::/usr/share/icons/WhiteSur/apps",
+            "noto-fonts-cjk::/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "bibata-cursor-theme-bin::/usr/share/icons/Bibata-Original-Ice",
+        ]
         raw_pkgs = c.get("selectedPackages")
         if isinstance(raw_pkgs, list):
             for p in raw_pkgs:
@@ -1245,6 +1252,7 @@ class Installer:
             if opt_apps.get("vscodium", False):
                 deferred.append("vscodium-bin")
         if deferred:
+            self.write("/var/lib/atrium/deferred-apps.list", "\n".join(deferred) + "\n")
             self.write("/var/lib/anid/deferred-apps.list", "\n".join(deferred) + "\n")
             self.chroot("systemctl enable anidos-deferred-apps.service 2>/dev/null || true", check=False)
 

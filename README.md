@@ -135,10 +135,10 @@ The Atrium OS v0.1 source tree lives right in [`os/`](os/):
 
 > **Atrium OS v0.1** (`x86_64` · UEFI · Live + Native Qt/QML Installer · Btrfs + Limine)
 >
-> - **ISO:** [`AtriumOS-v0.1-x86_64.iso`](https://atrium.sadaani.com/downloads/AtriumOS-v0.1-x86_64.iso) (`6.07 GiB` / `6,522,163,200` bytes, served over Cloudflare Tunnel with HTTP Range resume support)
-> - **SHA-256:** `1ee6e16f3eaf717ead78a64e1ec55514c4015352e77517c0ed6fc15b48669de9` ([`.sha256`](https://atrium.sadaani.com/downloads/AtriumOS-v0.1-x86_64.iso.sha256))
+> - **ISO:** [`AtriumOS-v0.1-x86_64.iso`](https://atrium-iso.sadaani.com/AtriumOS-v0.1-x86_64.iso) (`4.46 GiB` / `4,783,435,776` bytes, served over **Cloudflare R2** with HTTP Range resume support)
+> - **SHA-256:** `cf75097052402db9439813f5555ddd546b2a93b2c16b01af4f334a744f7b12d0` ([`.sha256`](https://atrium-iso.sadaani.com/AtriumOS-v0.1-x86_64.iso.sha256))
 >
-> GitHub Releases caps single files at **2 GB**, so the full ISO is mirrored directly via Cloudflare Tunnel at **[atrium.sadaani.com/#download](https://atrium.sadaani.com/#download)**.
+> To keep the ISO lean, heavy optional payloads (Waydroid GAPPS images, Wine, Papirus/WhiteSur icon themes, extra Bibata cursor variants, and Noto CJK fonts) are excluded from `airootfs.sfs` and automatically downloaded on first internet connection after install via `anidos-deferred-apps`.
 
 ---
 

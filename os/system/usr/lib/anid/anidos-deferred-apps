@@ -1,46 +1,94 @@
 #!/usr/bin/env bash
-# Atrium OS Deferred Optional Apps Installer
-# Runs automatically when NetworkManager brings Wi-Fi/Ethernet up (never deletes
-# packages from the queue until verified installed in pacman/flatpak!).
+# Atrium OS Post-Install Deferred Downloader
+# Runs automatically via systemd (on boot) and NetworkManager dispatcher
+# (on Wi-Fi/Ethernet connect) until every queued item is verified on disk.
 set -u
 
 LIST_FILE="/var/lib/atrium/deferred-apps.list"
 [ -s "$LIST_FILE" ] || LIST_FILE="/var/lib/anid/deferred-apps.list"
 [ -s "$LIST_FILE" ] || exit 0
 
-# Quick connectivity check — exit immediately if still offline (NM hook retries on connect!)
+LOG="/var/log/atrium-deferred-apps.log"
+LOCK="/run/atrium-deferred-apps.lock"
+
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+# Quick connectivity check — exit cleanly if offline (NM hook retries on connect)
 if ! curl -fsI --max-time 4 https://archlinux.org >/dev/null 2>&1; then
     exit 0
 fi
 
-LOG="/var/log/atrium-deferred-apps.log"
 echo "=== $(date -Iseconds) Atrium deferred install started ===" >>"$LOG"
 
-REMAINING=()
-mapfile -t pkgs < <(grep -Ev '^\s*(#|$)' "$LIST_FILE")
+# Wait briefly if pacman db.lck is held by another transaction
+for _ in $(seq 1 12); do
+    [ -e /var/lib/pacman/db.lck ] || break
+    sleep 5
+done
 
-for pkg in "${pkgs[@]}"; do
-    [ -z "$pkg" ] && continue
-    if pacman -Q "$pkg" >/dev/null 2>&1; then
+SYNCED=0
+ensure_sync() {
+    if [ "$SYNCED" -eq 0 ]; then
+        pacman -Sy --noconfirm >>"$LOG" 2>&1 || true
+        SYNCED=1
+    fi
+}
+
+REMAINING=()
+mapfile -t entries < <(grep -Ev '^\s*(#|$)' "$LIST_FILE")
+
+for entry in "${entries[@]}"; do
+    [ -z "$entry" ] && continue
+
+    # Special target: Waydroid Android images (2.3 GB trimmed from ISO)
+    if [ "$entry" = "@waydroid-gapps" ]; then
+        if [ -s /usr/share/waydroid-extra/images/system.img ] && [ -s /usr/share/waydroid-extra/images/vendor.img ]; then
+            continue
+        fi
+        if command -v waydroid >/dev/null 2>&1; then
+            echo "[run] Initializing Waydroid GAPPS images..." >>"$LOG"
+            if waydroid init -s GAPPS -f >>"$LOG" 2>&1 && [ -s /usr/share/waydroid-extra/images/system.img ]; then
+                echo "[ok] Waydroid GAPPS images downloaded" >>"$LOG"
+                continue
+            fi
+        fi
+        REMAINING+=("$entry")
         continue
     fi
-    if pacman -Si "$pkg" >/dev/null 2>&1; then
-        if pacman -Sy --noconfirm --needed -- "$pkg" >>"$LOG" 2>&1 && pacman -Q "$pkg" >/dev/null 2>&1; then
-            echo "[ok] Installed official package $pkg" >>"$LOG"
+
+    # Format: pkg::/sentinel/path — sentinel ensures files trimmed from the ISO
+    # are re-extracted cleanly even when the pacman DB already lists the package.
+    pkg="${entry%%::*}"
+    sentinel=""
+    [[ "$entry" == *::* ]] && sentinel="${entry#*::}"
+
+    if [ -n "$sentinel" ]; then
+        [ -e "$sentinel" ] && continue
+        ensure_sync
+        if pacman -Si "$pkg" >/dev/null 2>&1 && pacman -S --noconfirm --overwrite='*' -- "$pkg" >>"$LOG" 2>&1 && [ -e "$sentinel" ]; then
+            echo "[ok] Restored trimmed package $pkg" >>"$LOG"
+            continue
+        fi
+    else
+        pacman -Q "$pkg" >/dev/null 2>&1 && continue
+        ensure_sync
+        if pacman -Si "$pkg" >/dev/null 2>&1 && pacman -S --noconfirm --needed -- "$pkg" >>"$LOG" 2>&1 && pacman -Q "$pkg" >/dev/null 2>&1; then
+            echo "[ok] Installed package $pkg" >>"$LOG"
             continue
         fi
     fi
-    # Keep uninstalled / AUR packages in queue so user can install via Atrium Store
-    REMAINING+=("$pkg")
+
+    REMAINING+=("$entry")
 done
 
 if [ "${#REMAINING[@]}" -eq 0 ]; then
     rm -f "$LIST_FILE"
     systemctl disable anidos-deferred-apps.service 2>/dev/null || true
-    echo "[ok] All deferred packages installed!" >>"$LOG"
+    echo "[ok] All deferred Atrium OS components installed!" >>"$LOG"
 else
     printf '%s\n' "${REMAINING[@]}" > "$LIST_FILE"
-    echo "[pending] Kept ${#REMAINING[@]} package(s) in queue: ${REMAINING[*]}" >>"$LOG"
+    echo "[pending] Kept ${#REMAINING[@]} item(s) in queue: ${REMAINING[*]}" >>"$LOG"
 fi
 
 [ -x /usr/lib/anid/anid-preserve-customizations ] && /usr/lib/anid/anid-preserve-customizations >>"$LOG" 2>&1 || true

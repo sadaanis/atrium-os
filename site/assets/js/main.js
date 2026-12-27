@@ -914,7 +914,7 @@ Style:
       },
       {
         label: "Download Atrium OS v0.1 ISO",
-        hint: "6.07 GiB", icon: "i-arrow", keys: "download iso v0.1 install image",
+        hint: "4.46 GiB", icon: "i-arrow", keys: "download iso v0.1 install image r2",
         color: "48,209,88",
         run: () => { $("#download")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" }); setStatus("✓ Jumped to Atrium OS v0.1 ISO download"); }
       },
