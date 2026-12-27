@@ -761,8 +761,8 @@ Style:
   };
 
   const STORE_APPS = [
-    { id: "pixelcraft", name: "PixelCraft", desc: "Tiny 12×8 pixel canvas editor", glyph: "Px", bg: "linear-gradient(135deg,#0ea5e9,#6366f1)", size: "18 MB" },
-    { id: "pulsewave",  name: "PulseWave",  desc: "Minimal WebAudio synth chord pad", glyph: "Pw", bg: "linear-gradient(135deg,#ec4899,#8b5cf6)", size: "11 MB" },
+    { id: "pixelcraft", name: "PixelCraft", desc: "Tiny 12×7 pixel canvas editor", glyph: "Px", bg: "linear-gradient(135deg,#0ea5e9,#6366f1)", size: "18 MB" },
+    { id: "pulsewave",  name: "PulseWave",  desc: "WebAudio synth chord pad", glyph: "Pw", bg: "linear-gradient(135deg,#ec4899,#8b5cf6)", size: "11 MB" },
     { id: "orbitdb",    name: "OrbitDB",    desc: "Fast local SQL table inspector", glyph: "Db", bg: "linear-gradient(135deg,#10b981,#0284c7)", size: "24 MB" }
   ];
 
@@ -910,6 +910,13 @@ Style:
 
     setHLayout = (layout) => {
       resetWindows();
+      if (layout === "tile") {
+        $$(".hwin", hDesk).forEach(w => {
+          if (w.id === "hwTerm" || w.id === "hwNote") w.hidden = false;
+          else if (!w.hidden) closeApp(w, true);
+        });
+        syncDockDots();
+      }
       hDesk.dataset.layout = layout;
       $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === layout));
     };
@@ -940,19 +947,18 @@ Style:
 
     // Free dragging across the ENTIRE full-bleed hero desktop (all the way up right under the Dynamic Island!)
     $$("[data-drag]", hDesk).forEach(handle => {
-      let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, target = null, deskRect = null, winRect = null;
-      handle.addEventListener("pointerdown", e => {
-        if (e.target.closest("button")) return;
-        if (window.innerWidth <= 860) return;
-        if (e.button !== 0 && e.pointerType === "mouse") return;
-        target = $("#" + handle.dataset.drag);
+      let armed = false, dragging = false, sx = 0, sy = 0, ox = 0, oy = 0, target = null, deskRect = null, winRect = null;
+      const beginDrag = () => {
         if (!target) return;
-        target.classList.remove("is-max");
+        if (target.classList.contains("is-max")) {
+          target.classList.remove("is-max");
+          armed = false;
+          return;
+        }
         if (hDesk.dataset.layout === "tile") {
           hDesk.dataset.layout = "float";
           $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === "float"));
         }
-        bringFront(target);
         deskRect = hDesk.getBoundingClientRect();
         winRect = target.getBoundingClientRect();
         ox = winRect.left - deskRect.left;
@@ -963,20 +969,33 @@ Style:
         target.style.bottom = "auto";
         target.style.width = winRect.width + "px";
         target.style.height = winRect.height + "px";
-        sx = e.clientX; sy = e.clientY;
         dragging = true;
         target.classList.add("is-dragging");
+      };
+      handle.addEventListener("pointerdown", e => {
+        if (e.target.closest("button")) return;
+        if (window.innerWidth <= 860) return;
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        target = $("#" + handle.dataset.drag);
+        if (!target) return;
+        bringFront(target);
+        sx = e.clientX; sy = e.clientY;
+        armed = true; dragging = false;
         handle.setPointerCapture?.(e.pointerId);
       });
       handle.addEventListener("pointermove", e => {
-        if (!dragging || !target) return;
+        if (!armed || !target) return;
+        if (!dragging) {
+          if (Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
+          beginDrag();
+        }
         const nx = Math.max(8, Math.min(deskRect.width - winRect.width - 8, ox + (e.clientX - sx)));
         // Clamp right below the fixed top Dynamic Island (y=14..58 -> 66px clearance)
         const ny = Math.max(66, Math.min(deskRect.height - winRect.height - 70, oy + (e.clientY - sy)));
         target.style.left = nx + "px";
         target.style.top = ny + "px";
       });
-      const stop = () => { if (!dragging) return; dragging = false; target?.classList.remove("is-dragging"); };
+      const stop = () => { armed = false; if (!dragging) return; dragging = false; target?.classList.remove("is-dragging"); };
       handle.addEventListener("pointerup", stop);
       handle.addEventListener("pointercancel", stop);
     });
@@ -1016,7 +1035,7 @@ Style:
       else if (a === "reset") { setHeroWall(""); setHLayout("float"); }
     }));
 
-    // Fake app 1: PixelCraft (12×8 interactive pixel canvas)
+    // Fake app 1: PixelCraft (12×7 interactive pixel canvas)
     const pixGrid = $("#hpixGrid");
     if (pixGrid) {
       let pixColor = "#38bdf8";

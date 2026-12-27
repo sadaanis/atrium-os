@@ -246,7 +246,7 @@ html[data-theme=light] .hero__spec{color:rgba(14,18,26,.88);background:rgba(255,
   background:rgba(14,17,24,.72);backdrop-filter:blur(24px) saturate(1.45);-webkit-backdrop-filter:blur(24px) saturate(1.45);
   border:1px solid rgba(255,255,255,.16);color:#eef1f6;
   box-shadow:0 28px 72px rgba(0,0,0,.46),inset 0 1px 0 rgba(255,255,255,.14);
-  transition:left .48s var(--ease),top .48s var(--ease),right .48s var(--ease),bottom .48s var(--ease),width .48s var(--ease),height .48s var(--ease),border-radius .35s,background .35s,border-color .35s,box-shadow .35s}
+  transition:left .32s var(--ease),top .32s var(--ease),right .32s var(--ease),bottom .32s var(--ease),width .32s var(--ease),height .32s var(--ease),border-radius .3s,background .3s,border-color .3s,box-shadow .3s}
 .hwin[hidden]{display:none!important}
 html[data-theme=light] .hwin{background:rgba(250,252,255,.82);border-color:rgba(255,255,255,.9);color:#10131a;
   box-shadow:0 24px 60px rgba(25,40,75,.16),inset 0 1px 0 #fff}
@@ -262,7 +262,7 @@ html[data-theme=light] .hdesk[data-mat=liquid] .hwin{background:rgba(255,255,255
 .hwin--term{left:max(3%,calc(50% - 620px));bottom:96px;width:min(460px,37vw);height:292px}
 .hwin--note{left:calc(100% - max(3%,calc(50% - 620px)) - min(430px,35vw));bottom:112px;width:min(430px,35vw);height:262px}
 .hwin--store{left:calc(50% - 210px);top:120px;width:min(420px,90vw);height:320px}
-.hwin--photos{left:calc(50% - 230px);top:138px;width:min(460px,92vw);height:328px}
+.hwin--photos{left:calc(50% - 220px);top:112px;width:min(440px,92vw);height:400px}
 .hwin--notes{left:calc(50% - 200px);top:150px;width:min(400px,90vw);height:290px}
 .hwin--settings{left:calc(50% - 205px);top:140px;width:min(410px,90vw);height:296px}
 .hwin--pixel{left:calc(50% - 190px);top:128px;width:min(380px,90vw);height:336px}
@@ -303,8 +303,9 @@ html[data-theme=light] .hdock-sep{background:rgba(10,15,30,.16)}
 
 .hwin__bar{height:34px;flex:none;display:flex;align-items:center;gap:10px;padding:0 13px;border-bottom:1px solid rgba(255,255,255,.09);cursor:grab;user-select:none;font:500 12px var(--font);color:#aeb7c6;touch-action:none}
 html[data-theme=light] .hwin__bar{border-bottom-color:rgba(10,15,30,.08);color:#5a6478}
-.hwin__dots{display:flex;gap:6px}
-.hwin__dots button{width:10px;height:10px;border-radius:50%;border:0;padding:0;cursor:pointer;transition:filter .15s,transform .15s}
+.hwin__dots{display:flex;gap:8px}
+.hwin__dots button{position:relative;width:10px;height:10px;border-radius:50%;border:0;padding:0;cursor:pointer;transition:filter .15s,transform .15s}
+.hwin__dots button::after{content:"";position:absolute;inset:-4px}
 .hwin__dots button:hover{filter:brightness(1.15);transform:scale(1.12)}
 .hwin__dots button:nth-child(1){background:#ff5f57}
 .hwin__dots button:nth-child(2){background:#febc2e}
