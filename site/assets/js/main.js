@@ -912,10 +912,11 @@ Style:
       resetWindows();
       if (layout === "tile") {
         $$(".hwin", hDesk).forEach(w => {
-          if (w.id === "hwTerm" || w.id === "hwNote") w.hidden = false;
-          else if (!w.hidden) closeApp(w, true);
+          if (w.id === "hwTerm" || w.id === "hwNote") {
+            w.hidden = false;
+            $(`[data-launch="${w.dataset.app}"]`)?.classList.add("is-open");
+          } else if (!w.hidden) closeApp(w, true);
         });
-        syncDockDots();
       }
       hDesk.dataset.layout = layout;
       $$("[data-hlayout]").forEach(b => b.classList.toggle("is-on", b.dataset.hlayout === layout));
@@ -988,6 +989,7 @@ Style:
         if (!dragging) {
           if (Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
           beginDrag();
+          if (!dragging || !deskRect || !winRect) return;
         }
         const nx = Math.max(8, Math.min(deskRect.width - winRect.width - 8, ox + (e.clientX - sx)));
         // Clamp right below the fixed top Dynamic Island (y=14..58 -> 66px clearance)
