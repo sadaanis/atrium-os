@@ -1,18 +1,27 @@
 :80 {
-	root * /srv
-	encode gzip zstd
-	file_server
-
-	header {
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		X-Frame-Options "SAMEORIGIN"
-		-Server
+	handle /api/chat {
+		reverse_proxy https://sadaani.com {
+			header_up Host sadaani.com
+			header_up Origin https://sadaani.com
+		}
 	}
 
-	@static path *.css *.js *.woff *.woff2 *.svg *.webp *.png *.jpg *.ico
-	header @static Cache-Control "public, max-age=604800, immutable"
+	handle {
+		root * /srv
+		encode gzip zstd
+		file_server
 
-	@html path / *.html
-	header @html Cache-Control "public, max-age=300"
+		header {
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			X-Frame-Options "SAMEORIGIN"
+			-Server
+		}
+
+		@static path *.css *.js *.woff *.woff2 *.svg *.webp *.png *.jpg *.ico
+		header @static Cache-Control "public, max-age=604800, immutable"
+
+		@html path / *.html
+		header @html Cache-Control "public, max-age=300"
+	}
 }

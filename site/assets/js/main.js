@@ -192,21 +192,96 @@
   $$("[data-toggle]").forEach(b => b.addEventListener("click", () => b.classList.toggle("is-on")));
   $("#themeTile").addEventListener("click", () => setTheme(root.dataset.theme === "light" ? "dark" : "light"));
   $$(".ctl-slider input").forEach(r => { const f = () => r.style.setProperty("--v", r.value + "%"); r.addEventListener("input", f); f(); });
-  // music — real Atrium MediaCard + Hover Summary + full-track YouTube (Stones Throw) / Audiomack fallback, MUTED BY DEFAULT
-  const YT_ID = "gSJeHDlhYls"; // Official Stones Throw Records: Madvillain - All Caps
-  const TRACK_ART = "https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47";
-  const TRACK_DUR = 131; // 2:11
+  let demoState = "idle", demoAuto = true, demoTimer = 0, tmrSec = 252, tmrInt = 0;
+  // music — real Atrium MediaCard + Hover Summary + 5-track looping YouTube playlist (+ Audiomack fallback), MUTED BY DEFAULT
+  const PLAYLIST = [
+    {
+      title: "All Caps",
+      artist: "Madvillain, Madlib, MF DOOM",
+      shortArtist: "Madvillain · MF DOOM",
+      ytId: "gSJeHDlhYls",
+      art: "https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47",
+      dur: 134,
+      amEmbed: "https://audiomack.com/embed/madvillain/song/all-caps?background=1",
+      amUrl: "https://audiomack.com/madvillain/song/all-caps"
+    },
+    {
+      title: "Loser",
+      artist: "Tame Impala",
+      shortArtist: "Tame Impala",
+      ytId: "s3a4OQR-10M",
+      art: "https://i.ytimg.com/vi/s3a4OQR-10M/hqdefault.jpg",
+      dur: 268
+    },
+    {
+      title: "Back In Black",
+      artist: "AC/DC",
+      shortArtist: "AC/DC",
+      ytId: "pAgnJDJN4VA",
+      art: "https://i.ytimg.com/vi/pAgnJDJN4VA/hqdefault.jpg",
+      dur: 254
+    },
+    {
+      title: "Something In The Way",
+      artist: "Nirvana",
+      shortArtist: "Nirvana",
+      ytId: "4VxdufqB9zg",
+      art: "https://i.ytimg.com/vi/4VxdufqB9zg/hqdefault.jpg",
+      dur: 231
+    },
+    {
+      title: "My Ordinary Life",
+      artist: "The Living Tombstone",
+      shortArtist: "The Living Tombstone",
+      ytId: "MURua52_YPg",
+      art: "https://i.ytimg.com/vi/MURua52_YPg/hqdefault.jpg",
+      dur: 231
+    }
+  ];
+  let trackIdx = 0;
   let isPlaying = true, isMuted = true, secPos = 42, activeSrc = "yt";
   let ytPlayer = null, ytReady = false, ytPlaying = false;
+  const curTrack = () => PLAYLIST[trackIdx];
+  const nextTrack = () => PLAYLIST[(trackIdx + 1) % PLAYLIST.length];
 
   const playBtn = $("#npPlay"), sumPlay = $("#sumPlay");
   const muteBtn = $("#npMute"), sumMute = $("#sumMute");
   const fill = $("#npFill"), sumFill = $("#sumFill");
   const islNp = $("#islNp"), npCur = $("#npCur"), npDur = $("#npDur"), npStatus = $("#npStatus");
+  const islNpArt = $("#islNpArt"), sumArt = $("#sumArt"), sumTitle = $("#sumTitle"), sumArtist = $("#sumArtist");
+  const mcArt = $("#mcArt"), mcTitle = $("#mcTitle"), mcArtist = $("#mcArtist"), mcIdx = $("#mcIdx");
+  const mcQueueLabel = $("#mcQueueLabel"), mcOpenExt = $("#mcOpenExt"), srcAmBtn = $("#srcAmBtn");
   const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
+  function syncTrackMeta() {
+    const t = curTrack();
+    const n = nextTrack();
+    if (islNp) {
+      islNp.title = `Hover Island for overview · ${t.title} — ${t.shortArtist}`;
+      islNp.setAttribute("aria-label", `${t.title} by ${t.artist}`);
+    }
+    if (islNpArt) islNpArt.src = t.art;
+    if (sumArt) sumArt.src = t.art;
+    if (sumTitle) sumTitle.textContent = t.title;
+    if (sumArtist) sumArtist.textContent = t.shortArtist;
+    if (mcArt) { mcArt.src = t.art; mcArt.alt = `${t.title} cover art`; }
+    if (mcTitle) mcTitle.textContent = t.title;
+    if (mcArtist) mcArtist.textContent = t.artist;
+    if (mcIdx) mcIdx.textContent = `${trackIdx + 1} / ${PLAYLIST.length}`;
+    if (mcQueueLabel) mcQueueLabel.textContent = `Up next: ${n.title}`;
+    if (npDur) npDur.textContent = fmtTime(t.dur);
+    if (mcOpenExt) mcOpenExt.href = (activeSrc === "am" && t.amUrl) ? t.amUrl : `https://www.youtube.com/watch?v=${t.ytId}`;
+    if (srcAmBtn) {
+      srcAmBtn.disabled = !t.amEmbed;
+      srcAmBtn.title = t.amEmbed ? "Switch to Audiomack fallback" : "Audiomack embed available for All Caps";
+    }
+    if (activeSrc === "am" && !t.amEmbed) switchSource("yt");
+    if (typeof refreshDemoMusic === "function") refreshDemoMusic();
+  }
+
   function syncMusicUi() {
-    const pct = ((secPos / TRACK_DUR) * 100).toFixed(2) + "%";
+    const dur = Math.max(1, (ytReady && ytPlaying && ytPlayer?.getDuration?.()) || curTrack().dur);
+    const pct = (Math.min(1, secPos / dur) * 100).toFixed(2) + "%";
     islNp?.classList.toggle("paused", !isPlaying);
     [playBtn, sumPlay].forEach(b => { if (b) $("use", b).setAttribute("href", isPlaying ? "#i-pause" : "#i-play"); });
     [muteBtn, sumMute].forEach(b => {
@@ -224,6 +299,23 @@
     if (npCur) npCur.textContent = fmtTime(secPos);
   }
 
+  function loadTrack(idx, autoPlay = true) {
+    trackIdx = ((idx % PLAYLIST.length) + PLAYLIST.length) % PLAYLIST.length;
+    secPos = 0;
+    const t = curTrack();
+    if (activeSrc === "am" && !t.amEmbed) activeSrc = "yt";
+    syncTrackMeta();
+    if (ytReady && ytPlayer && activeSrc === "yt") {
+      try {
+        if (isMuted) ytPlayer.mute();
+        if (autoPlay) ytPlayer.loadVideoById(t.ytId, 0);
+        else ytPlayer.cueVideoById(t.ytId, 0);
+      } catch {}
+    }
+    isPlaying = autoPlay;
+    syncMusicUi();
+  }
+
   function setMuted(next) {
     isMuted = next;
     if (ytReady && ytPlayer) {
@@ -234,7 +326,7 @@
 
   function togglePlay() {
     isPlaying = !isPlaying;
-    if (ytReady && ytPlayer) {
+    if (ytReady && ytPlayer && activeSrc === "yt") {
       try {
         if (isMuted) ytPlayer.mute();
         isPlaying ? ytPlayer.playVideo() : ytPlayer.pauseVideo();
@@ -243,13 +335,13 @@
     syncMusicUi();
   }
 
-  // Official YouTube IFrame API (muted by default, full track via Stones Throw)
+  // Official YouTube IFrame API (muted by default, 5-track loop)
   window.onYouTubeIframeAPIReady = () => {
     if (!$("#ytPlayer")) return;
     ytPlayer = new YT.Player("ytPlayer", {
       height: "112",
       width: "100%",
-      videoId: YT_ID,
+      videoId: curTrack().ytId,
       host: "https://www.youtube-nocookie.com",
       playerVars: {
         autoplay: 0,
@@ -271,17 +363,24 @@
             isPlaying = true;
             if (isMuted) try { ytPlayer.mute(); } catch {}
             const d = ytPlayer.getDuration?.() || 0;
-            if (d > 0 && npDur) npDur.textContent = fmtTime(d);
+            if (d > 0) {
+              curTrack().dur = d;
+              if (npDur) npDur.textContent = fmtTime(d);
+            }
             syncMusicUi();
-          } else if (ev.data === YT.PlayerState.PAUSED || ev.data === YT.PlayerState.ENDED) {
+          } else if (ev.data === YT.PlayerState.PAUSED) {
             ytPlaying = false;
             isPlaying = false;
             syncMusicUi();
+          } else if (ev.data === YT.PlayerState.ENDED) {
+            ytPlaying = false;
+            loadTrack(trackIdx + 1, true);
           }
         },
         onError: () => {
-          // Automatically fall back to Audiomack if YouTube embed is blocked
-          switchSource("am");
+          // Use Audiomack if available for this track, otherwise advance to next track in loop
+          if (curTrack().amEmbed) switchSource("am");
+          else loadTrack(trackIdx + 1, true);
         }
       }
     });
@@ -291,8 +390,9 @@
   ytScript.async = true;
   document.head.appendChild(ytScript);
 
-  // Source switcher: YouTube (primary) <-> Audiomack (fallback)
+  // Source switcher: YouTube (primary) <-> Audiomack (fallback for All Caps)
   function switchSource(src) {
+    if (src === "am" && !curTrack().amEmbed) return;
     activeSrc = src;
     $$(".mc__src").forEach(b => b.classList.toggle("is-active", b.dataset.src === src));
     const ytSlot = $("#ytSlot"), amSlot = $("#amSlot"), amIframe = $("#amIframe");
@@ -300,30 +400,36 @@
     if (amSlot) amSlot.hidden = (src !== "am");
     if (src === "am") {
       if (ytReady && ytPlayer) try { ytPlayer.pauseVideo(); } catch {}
-      if (amIframe && !amIframe.getAttribute("src")) amIframe.setAttribute("src", amIframe.dataset.src);
+      if (amIframe && !amIframe.getAttribute("src")) amIframe.setAttribute("src", curTrack().amEmbed || amIframe.dataset.src);
+    }
+    if (mcOpenExt) {
+      mcOpenExt.href = (src === "am" && curTrack().amUrl) ? curTrack().amUrl : `https://www.youtube.com/watch?v=${curTrack().ytId}`;
     }
   }
   $$(".mc__src").forEach(b => b.addEventListener("click", () => switchSource(b.dataset.src)));
 
   [playBtn, sumPlay].forEach(b => b?.addEventListener("click", togglePlay));
   [muteBtn, sumMute].forEach(b => b?.addEventListener("click", () => setMuted(!isMuted)));
-  $("#npRestart")?.addEventListener("click", () => {
-    secPos = 0;
-    if (ytReady && ytPlayer) try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch {}
-    isPlaying = true;
-    syncMusicUi();
+  $("#npPrev")?.addEventListener("click", () => {
+    if (secPos > 3) {
+      secPos = 0;
+      if (ytReady && ytPlayer && activeSrc === "yt") try { ytPlayer.seekTo(0, true); ytPlayer.playVideo(); } catch {}
+      isPlaying = true;
+      syncMusicUi();
+    } else {
+      loadTrack(trackIdx - 1, true);
+    }
   });
-  $("#npNext")?.addEventListener("click", () => {
-    window.open(activeSrc === "am" ? "https://audiomack.com/madvillain/song/all-caps" : `https://www.youtube.com/watch?v=${YT_ID}`, "_blank", "noopener");
-  });
+  $("#npNext")?.addEventListener("click", () => loadTrack(trackIdx + 1, true));
+  $("#sumNext")?.addEventListener("click", () => loadTrack(trackIdx + 1, true));
 
   setInterval(() => {
     if (ytReady && ytPlaying && activeSrc === "yt") {
       try {
         const cur = ytPlayer.getCurrentTime?.() || 0;
-        const dur = ytPlayer.getDuration?.() || TRACK_DUR;
+        const dur = ytPlayer.getDuration?.() || curTrack().dur;
         secPos = cur;
-        const pct = ((cur / Math.max(1, dur)) * 100).toFixed(2) + "%";
+        const pct = (Math.min(1, cur / Math.max(1, dur)) * 100).toFixed(2) + "%";
         if (fill) fill.style.setProperty("--p", pct);
         if (sumFill) sumFill.style.setProperty("--p", pct);
         if (npCur) npCur.textContent = fmtTime(cur);
@@ -332,12 +438,18 @@
       } catch {}
     }
     if (!isPlaying) return;
-    secPos = (secPos + 0.4) % TRACK_DUR;
-    const pct = ((secPos / TRACK_DUR) * 100).toFixed(2) + "%";
+    const dur = curTrack().dur;
+    secPos += 0.4;
+    if (secPos >= dur) {
+      loadTrack(trackIdx + 1, true);
+      return;
+    }
+    const pct = (Math.min(1, secPos / dur) * 100).toFixed(2) + "%";
     if (fill) fill.style.setProperty("--p", pct);
     if (sumFill) sumFill.style.setProperty("--p", pct);
     if (npCur) npCur.textContent = fmtTime(secPos);
   }, 400);
+  syncTrackMeta();
   syncMusicUi();
 
   /* ───────────── Live desktop preview ───────────── */
@@ -395,13 +507,13 @@
   const demoIsland = $("#demoIsland"), demoIn = $("#demoIn");
   const STATES = {
     idle: { w: 300, h: 44, r: 22, html: () => `<div class="di di--idle"><span class="eq" style="visibility:hidden"></span><span class="t">${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span><span class="s">Atrium</span></div>` },
-    music: { w: 410, h: 124, r: 28, html: () => `<div class="di di--music"><img src="${TRACK_ART}" alt="" style="width:58px;height:58px;border-radius:14px;object-fit:cover;flex:none"><div class="grow"><div class="t">All Caps</div><div class="s">Madvillain, Madlib, MF DOOM</div><div class="bar" style="height:3px;margin:10px 0 6px"><i style="background:#0a84ff"></i></div><div style="display:flex;justify-content:space-between;font:500 10.5px var(--mono);color:#9aa3b2"><span>0:42</span><span>2:11</span></div></div><span class="eq" style="height:26px;align-self:center"><i></i><i></i><i></i><i></i></span></div>` },
+    music: { w: 410, h: 124, r: 28, html: () => { const t = curTrack(); return `<div class="di di--music"><img src="${t.art}" alt="" style="width:58px;height:58px;border-radius:14px;object-fit:cover;flex:none"><div class="grow"><div class="t" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.title}</div><div class="s" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.artist}</div><div class="bar" style="height:3px;margin:10px 0 6px"><i style="background:#0a84ff;width:${Math.min(100, (secPos / Math.max(1, t.dur)) * 100).toFixed(0)}%"></i></div><div style="display:flex;justify-content:space-between;font:500 10.5px var(--mono);color:#9aa3b2"><span>${fmtTime(secPos)}</span><span>${fmtTime(t.dur)}</span></div></div><span class="eq" style="height:26px;align-self:center"><i></i><i></i><i></i><i></i></span></div>`; } },
     timer: { w: 240, h: 48, r: 24, html: () => `<div class="di"><svg class="ring" viewBox="0 0 30 30"><circle class="bg" cx="15" cy="15" r="13"/><circle class="fg" cx="15" cy="15" r="13"/></svg><span class="grow t" id="tmr">04:12</span><span class="s">Tea</span></div>` },
     ai: { w: 350, h: 62, r: 31, html: () => `<div class="di"><span class="orb"></span><div class="grow"><div class="t">Listening…</div><div class="s">“Open Spotify and play something chill”</div></div><span class="wave"><i></i><i></i><i></i><i></i><i></i></span></div>` },
     charge: { w: 290, h: 48, r: 24, html: () => `<div class="di"><svg width="16" height="16" style="color:#30d158"><use href="#i-bolt"/></svg><span class="grow t">Charging</span><span class="batt"><i></i></span><span class="s">82%</span></div>` },
     notify: { w: 410, h: 72, r: 36, html: () => `<div class="di"><img src="${iconSrc("calendar", "dark")}" alt=""><div class="grow"><div class="t">Design review</div><div class="s">Starts in 15 minutes · Room 4</div></div><span class="s">now</span></div>` }
   };
-  let demoState = "idle", demoAuto = true, demoTimer = 0, tmrSec = 252, tmrInt = 0;
+  function refreshDemoMusic() { if (demoState === "music") setDemo("music", false); }
   async function setDemo(name, fromUser) {
     if (fromUser) { demoAuto = false; clearInterval(demoTimer); }
     const s = STATES[name]; demoState = name;
@@ -439,33 +551,78 @@
     mats.addEventListener("pointerleave", () => { liquid.style.removeProperty("--mx"); liquid.style.removeProperty("--my"); });
   }
 
-  /* ───────────── AI conversation demo ───────────── */
-  const SCEN = [
-    [["u", "Open Spotify and play something chill"], ["t", "app.open spotify --minimized"], ["t", "media.play “chill”"], ["a", "Done — Spotify is playing in the background. Enjoy!"]],
-    [["u", "Remind me to call mom at 6 pm"], ["t", "notes.reminder 18:00 “Call mom”"], ["a", "Added to Notes & Tasks as a reminder for 6:00 PM ✓"]],
-    [["u", "Take a photo with the heart filter"], ["t", "camera.open"], ["t", "camera.effect heart"], ["t", "camera.capture"], ["a", "Saved to Photos — want me to open it?"]]
-  ];
-  const chat = $("#aiChat"); let aiRun = 0, aiScene = 0;
-  async function playScene(i) {
-    const my = ++aiRun; aiScene = i;
-    $$("#aiTabs button").forEach(b => b.classList.toggle("is-active", +b.dataset.s === i));
-    chat.innerHTML = "";
-    for (const [kind, text] of SCEN[i]) {
-      if (my !== aiRun) return;
-      if (kind === "a") {
-        const t = document.createElement("div"); t.className = "typing"; t.innerHTML = "<i></i><i></i><i></i>"; chat.appendChild(t);
-        await wait(reduceMotion ? 0 : 900); if (my !== aiRun) return; t.remove();
-      } else await wait(reduceMotion ? 0 : kind === "u" ? 500 : 650);
-      if (my !== aiRun) return;
-      const d = document.createElement("div");
-      d.className = kind === "t" ? "tool" : "msg " + kind; d.textContent = text; chat.appendChild(d);
-    }
-    await wait(reduceMotion ? 3000 : 3400);
-    if (my === aiRun && aiAuto) playScene((i + 1) % SCEN.length);
+  /* ───────────── Real AI Chatbot (Sadaanbot via /api/chat) ───────────── */
+  const chat = $("#aiChat"), aiForm = $("#aiForm"), aiInput = $("#aiInput"), aiSend = $("#aiSend"), aiModel = $("#aiModel");
+  const CHAT_ENDPOINT = "/api/chat";
+  let aiBusy = false;
+
+  const scrollChat = () => { if (chat) chat.scrollTop = chat.scrollHeight; };
+  function appendMsg(cls, text) {
+    const d = document.createElement("div");
+    d.className = cls;
+    d.textContent = text;
+    chat.appendChild(d);
+    scrollChat();
+    return d;
   }
-  let aiAuto = true;
-  $("#aiTabs").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; aiAuto = false; playScene(+b.dataset.s); });
-  new IntersectionObserver(([e]) => { if (e.isIntersecting) { if (!chat.children.length || !aiAuto) playScene(aiScene); } else aiRun++; }, { threshold: .35 }).observe($(".aiwin"));
+
+  // Friendly initial greeting so the chatbot feels ready immediately
+  appendMsg("msg a", "Hey! I'm Atrium AI, powered live by Sadaanbot on sadaani.com. Ask me anything or tap a quick prompt above.");
+  aiModel?.classList.add("is-live");
+
+  async function sendChat(promptText) {
+    const prompt = (promptText || "").trim();
+    if (!prompt || aiBusy) return;
+    aiBusy = true;
+    if (aiInput) { aiInput.value = ""; aiInput.disabled = true; }
+    if (aiSend) aiSend.disabled = true;
+
+    appendMsg("msg u", prompt);
+    const typing = document.createElement("div");
+    typing.className = "typing";
+    typing.innerHTML = "<i></i><i></i><i></i>";
+    chat.appendChild(typing);
+    scrollChat();
+
+    try {
+      const res = await fetch(CHAT_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt })
+      });
+      typing.remove();
+      if (res.status === 404 || res.status === 405) {
+        appendMsg("msg err", "Live AI chat runs on atrium.sadaani.com (static mirrors don't proxy /api/chat).");
+        if (aiModel) { aiModel.textContent = "Demo mirror"; aiModel.classList.remove("is-live"); }
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appendMsg("msg err", data.error || data.answer || `Request failed (${res.status}). Try again in a moment.`);
+        return;
+      }
+      const reply = (data.answer || data.reply || data.response || "").trim() || "No response came back — try asking another way.";
+      appendMsg("msg a", reply);
+    } catch {
+      typing.remove();
+      appendMsg("msg err", "Couldn't reach Sadaanbot right now. Try again on atrium.sadaani.com.");
+    } finally {
+      aiBusy = false;
+      if (aiInput) { aiInput.disabled = false; aiInput.focus({ preventScroll: true }); }
+      if (aiSend) aiSend.disabled = false;
+    }
+  }
+
+  aiForm?.addEventListener("submit", e => {
+    e.preventDefault();
+    sendChat(aiInput?.value);
+  });
+  $("#aiTabs")?.addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (!b || !b.dataset.prompt || aiBusy) return;
+    $$("#aiTabs button").forEach(btn => btn.classList.toggle("is-active", btn === b));
+    sendChat(b.dataset.prompt);
+  });
 
   /* ───────────── Reveal ───────────── */
   ["grid3", "grid4", "bento", "appgrid", "mats", "stack"].forEach(c => $$("." + c).forEach(g => [...g.children].forEach((k, i) => k.style.setProperty("--d", (i * 0.06).toFixed(2) + "s"))));

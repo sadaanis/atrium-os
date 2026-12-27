@@ -15,7 +15,7 @@
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="assets/img/wall-dark.webp" as="image">
-<link rel="stylesheet" href="assets/css/style.css?v=4">
+<link rel="stylesheet" href="assets/css/style.css?v=5">
 </head>
 <body>
 
@@ -57,8 +57,8 @@
     <div class="isl-dots" id="islDots" role="tablist" aria-label="Sections"></div>
     <button class="isl-time" id="islTime" type="button" aria-label="Open Atrium menu">--:--</button>
     <div class="isl-right">
-      <div class="isl-media" id="islNp" title="Hover Island to pause · All Caps — Madvillain, MF DOOM" aria-label="All Caps by Madvillain, MF DOOM">
-        <img class="isl-media__art" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="" width="20" height="20">
+      <div class="isl-media" id="islNp" title="Hover Island for overview · All Caps — Madvillain, MF DOOM" aria-label="All Caps by Madvillain, MF DOOM">
+        <img class="isl-media__art" id="islNpArt" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="" width="20" height="20">
         <span class="isl-media__spec" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       </div>
       <svg class="isl-ring" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="11" class="isl-ring__bg"/><circle cx="14" cy="14" r="11" class="isl-ring__fg" id="islRing"/></svg>
@@ -85,13 +85,14 @@
         <span id="sumDate">--- --</span>
       </button>
       <div class="sum-media">
-        <img class="sum-media__art" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="" width="38" height="38">
+        <img class="sum-media__art" id="sumArt" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="" width="38" height="38">
         <div class="sum-media__meta">
-          <b>All Caps</b>
-          <span>Madvillain · MF DOOM</span>
+          <b id="sumTitle">All Caps</b>
+          <span id="sumArtist">Madvillain · MF DOOM</span>
           <div class="sum-media__bar"><i id="sumFill"></i></div>
         </div>
         <button class="sum-btn" id="sumPlay" type="button" aria-label="Play or pause"><svg><use href="#i-pause"/></svg></button>
+        <button class="sum-btn" id="sumNext" type="button" aria-label="Next track" title="Next track"><svg><use href="#i-next"/></svg></button>
         <button class="sum-btn is-muted" id="sumMute" type="button" aria-label="Mute or unmute" title="Muted by default — click to unmute"><svg><use href="#i-mute"/></svg></button>
       </div>
     </div>
@@ -138,11 +139,12 @@
       <!-- Real Atrium OS MediaCard layout (bar/island/controls/MediaCard.qml) -->
       <div class="mc">
         <div class="mc__top">
-          <img class="mc__art" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="Madvillainy album art" width="58" height="58">
+          <img class="mc__art" id="mcArt" src="https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e023e3bb917af94bd82074c5d47" alt="Album art" width="58" height="58">
           <div class="mc__info">
-            <b class="mc__title">All Caps</b>
-            <span class="mc__artist">Madvillain, Madlib, MF DOOM</span>
+            <b class="mc__title" id="mcTitle">All Caps</b>
+            <span class="mc__artist" id="mcArtist">Madvillain, Madlib, MF DOOM</span>
           </div>
+          <span class="mc__idx" id="mcIdx" title="Looping 5-track queue">1 / 5</span>
           <span class="mc__state" id="npStatus">Playing · Muted</span>
         </div>
 
@@ -151,20 +153,21 @@
         <div class="mc__transport">
           <span class="mc__time" id="npCur">0:42</span>
           <div class="mc__btns">
-            <button id="npRestart" type="button" aria-label="Previous / Restart" title="Restart"><svg><use href="#i-prev"/></svg></button>
+            <button id="npPrev" type="button" aria-label="Previous track" title="Previous track"><svg><use href="#i-prev"/></svg></button>
             <button class="mc__play" id="npPlay" type="button" aria-label="Play or pause"><svg><use href="#i-pause"/></svg></button>
             <button id="npMute" class="mc__mute is-muted" type="button" aria-label="Mute or unmute" title="Muted by default — click to unmute"><svg><use href="#i-mute"/></svg></button>
-            <button id="npNext" type="button" aria-label="Open on YouTube" title="Open on YouTube"><svg><use href="#i-next"/></svg></button>
+            <button id="npNext" type="button" aria-label="Next track" title="Next track"><svg><use href="#i-next"/></svg></button>
           </div>
-          <span class="mc__time" id="npDur">2:11</span>
+          <span class="mc__time" id="npDur">2:14</span>
         </div>
       </div>
 
-      <!-- Full-track official embed: YouTube primary (Stones Throw) + Audiomack fallback -->
+      <!-- Full-track official embed: YouTube primary (5-track loop) + Audiomack fallback -->
       <div class="mc__srcbar">
-        <span class="mc__srclabel">Full track source:</span>
+        <span class="mc__srclabel" id="mcQueueLabel">Up next: Loser</span>
+        <a class="mc__ext" id="mcOpenExt" href="https://www.youtube.com/watch?v=gSJeHDlhYls" target="_blank" rel="noopener">Open ↗</a>
         <button type="button" class="mc__src is-active" data-src="yt">YouTube</button>
-        <button type="button" class="mc__src" data-src="am">Audiomack</button>
+        <button type="button" class="mc__src" data-src="am" id="srcAmBtn">Audiomack</button>
       </div>
       <div class="mc__embed">
         <div id="ytSlot" class="mc__frame">
@@ -173,7 +176,7 @@
         <div id="amSlot" class="mc__frame" hidden>
           <iframe
             id="amIframe"
-            title="Audiomack player: All Caps by Madvillain, MF DOOM"
+            title="Audiomack fallback player"
             style="border:0;width:100%;height:112px;display:block;border-radius:12px"
             scrolling="no"
             data-src="https://audiomack.com/embed/madvillain/song/all-caps?background=1"
@@ -333,13 +336,20 @@
     </div>
     <div class="two__viz reveal">
       <div class="aiwin">
-        <div class="aiwin__bar"><i></i><i></i><i></i><span>Atrium AI</span><em id="aiModel">Ternary Bonsai 2 · local</em></div>
+        <div class="aiwin__bar"><i></i><i></i><i></i><span>Atrium AI</span><em id="aiModel">Sadaanbot · live</em></div>
         <div class="aiwin__tabs" id="aiTabs">
-          <button class="is-active" data-s="0">Open apps</button><button data-s="1">Reminders</button><button data-s="2">Camera</button>
+          <button type="button" data-prompt="What makes Atrium OS interesting in 2 short sentences?">About Atrium</button>
+          <button type="button" data-prompt="Who is Sadaan and what is he building?">Who is Sadaan?</button>
+          <button type="button" data-prompt="Give me one cool Linux desktop tip.">Linux tip</button>
         </div>
         <div class="aiwin__chat" id="aiChat" aria-live="polite"></div>
-        <div class="aiwin__input"><svg><use href="#i-mic"/></svg><span>Ask anything…</span></div>
+        <form class="aiwin__input" id="aiForm" autocomplete="off">
+          <svg><use href="#i-mic"/></svg>
+          <input id="aiInput" type="text" maxlength="2000" placeholder="Ask Atrium AI anything…" aria-label="Message Atrium AI" spellcheck="true">
+          <button class="aiwin__send" id="aiSend" type="submit" aria-label="Send message"><svg><use href="#i-arrow"/></svg></button>
+        </form>
       </div>
+      <p class="aiwin__note">Live chat powered by <a href="https://sadaani.com" target="_blank" rel="noopener">Sadaanbot</a> on sadaani.com.</p>
     </div>
   </div>
 </section>
@@ -439,6 +449,6 @@
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=4" defer></script>
+<script src="assets/js/main.js?v=5" defer></script>
 </body>
 </html>
